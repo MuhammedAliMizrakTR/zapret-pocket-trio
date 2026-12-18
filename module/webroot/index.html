@@ -150,6 +150,48 @@
         .status-indicator.stopped .text {
             color: var(--text-secondary);
         }
+        /* v77: the two status rows are switches, and an in-flight change must be
+           visible (and un-clickable) instead of looking frozen. */
+        .status-item.clickable {
+            cursor: pointer;
+            border-radius: 8px;
+            padding: 6px 8px;
+            margin: 0 -8px;
+            transition: background-color 0.15s;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .status-item.clickable:active {
+            background-color: rgba(128, 128, 128, 0.15);
+        }
+        .status-item.busy {
+            pointer-events: none;
+            opacity: 0.65;
+        }
+        .status-indicator.pending .dot {
+            background-color: var(--text-secondary);
+            border-color: var(--text-secondary);
+            animation: zpt-pulse 0.9s ease-in-out infinite;
+        }
+        .status-indicator.disabled .dot {
+            background-color: transparent;
+            border-style: dashed;
+        }
+        .status-indicator.disabled .text {
+            color: var(--text-secondary);
+            font-style: italic;
+        }
+        @keyframes zpt-pulse {
+            0%, 100% { opacity: 0.25; }
+            50% { opacity: 1; }
+        }
+        .wifi-lists textarea {
+            width: 100%;
+            min-height: 74px;
+            box-sizing: border-box;
+            font-family: monospace;
+            font-size: 12px;
+            resize: vertical;
+        }
         .controls {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -943,7 +985,7 @@ body.light-theme #error-overlay {
 <div class="card">
 <h2 class="card-title" data-i18n="status_card_title">Статус</h2>
 <div class="status-list">
-<div class="status-item">
+<div class="status-item clickable" id="row-zapret" role="button" tabindex="0" data-i18n-title="row_toggle_hint">
 <span data-i18n="status_zapret">
          zapret
         </span>
@@ -955,7 +997,7 @@ body.light-theme #error-overlay {
          </span>
 </div>
 </div>
-<div class="status-item">
+<div class="status-item clickable" id="row-dnscrypt" role="button" tabindex="0" data-i18n-title="row_toggle_hint_dnscrypt">
 <span data-i18n="status_dnscrypt">
          DNSCrypt Proxy
         </span>
@@ -1017,6 +1059,7 @@ body.light-theme #error-overlay {
 <div class="kv-row"><span class="kv-key" data-i18n="health_tcp"></span><span class="kv-val" id="health-tcp">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_udp"></span><span class="kv-val" id="health-udp">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_network"></span><span class="kv-val" id="health-network">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_wifi"></span><span class="kv-val" id="health-wifi">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_pause"></span><span class="kv-val" id="health-pause">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_action"></span><span class="kv-val" id="health-action">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_checked"></span><span class="kv-val" id="health-checked">—</span></div>
@@ -1442,6 +1485,33 @@ body.light-theme #error-overlay {
 </div>
 </div>
 </div>
+<div class="card" id="card-wifi">
+<h2 class="card-title" data-i18n="wifi_title">Wi-Fi</h2>
+<div class="settings">
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_enterprise"></label>
+<span class="hint" data-i18n="pause_enterprise_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-enterprise" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item stacked">
+<label data-i18n="wifi_open_list"></label>
+<span class="hint" data-i18n="wifi_open_list_desc"></span>
+<textarea id="wifi-open-list" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+</div>
+<div class="setting-item stacked">
+<label data-i18n="wifi_keep_list"></label>
+<span class="hint" data-i18n="wifi_keep_list_desc"></span>
+<textarea id="wifi-keep-list" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+</div>
+<button class="btn btn-full" data-i18n="wifi_save" id="btn-wifi-save"></button>
+<p class="hint" data-i18n="wifi_detect_hint"></p>
+</div>
+</div>
 <div class="card">
 <h2 class="card-title" data-i18n="interface_settings_title">Интерфейс</h2>
 <div class="settings">
@@ -1679,6 +1749,35 @@ body.light-theme #error-overlay {
                 "pause_openwifi_desc": "Şifresiz (NONE/OWE) ağlarda ve listedeki adlarda dursun; giriş ekranı açılabilsin",
                 "pause_portal": "Giriş portalında durdur",
                 "pause_portal_desc": "Otel/kafe giriş sayfası algılanınca durdursun",
+                "pause_enterprise": "WPA-Enterprise'da durdur",
+                "pause_enterprise_desc": "EAP/802.1X kurumsal ağlarda zapret kapansın (varsayılan: açık)",
+                "wifi_title": "Wi-Fi ağları",
+                "wifi_open_list": "Ek olarak durdurulacak ağlar",
+                "wifi_open_list_desc": "Ağ protokolü NONE / OWE / Enterprise olarak algılanamıyorsa adı buraya ekleyin. Satır başına bir parça, büyük/küçük harf duyarsız, # yorum.",
+                "wifi_keep_list": "Asla durdurulmayacak ağlar",
+                "wifi_keep_list_desc": "Bu ağlarda zapret her zaman açık kalır — protokol kuralını da, üstteki listeyi de geçersiz kılar.",
+                "wifi_save": "Wi-Fi listelerini kaydet",
+                "wifi_detect_hint": "Protokol algılama açık Wi-Fi (NONE), Enhanced Open (OWE) ve WPA-Enterprise'ı ağ adına bakmadan yakalar.",
+                "health_wifi": "Wi-Fi güvenliği",
+                "wifi_class_open": "Açık (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Kurumsal (EAP)",
+                "wifi_class_secured": "Kişisel (PSK/SAE)",
+                "wifi_class_unknown": "Bilinmiyor",
+                "wifi_class_na": "Wi-Fi değil",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Kurumsal ağ (EAP)",
+                "toast_pause_enhanced_open": "Enhanced Open ağ algılandı → zapret durduruldu",
+                "toast_pause_wifi_enterprise": "Kurumsal (EAP) ağ algılandı → zapret durduruldu",
+                "row_toggle_hint": "Dokun: zapret'i başlat/durdur",
+                "row_toggle_hint_dnscrypt": "Dokun: dnscrypt'i aç/kapat",
+                "status_disabled": "Kapalı",
+                "status_starting": "Başlatılıyor…",
+                "status_stopping": "Durduruluyor…",
+                "toast_slow": "Arka planda hâlâ çalışıyor…",
+                "toast_dnscrypt_on": "DNS katmanı açıldı",
+                "toast_dnscrypt_off": "DNS katmanı kapatıldı — DNS sistem çözümleyicisinde",
+                "wifi_saved": "Wi-Fi listeleri kaydedildi",
                 "health_check_now": "Şimdi kontrol et",
                 "auto_title": "Strateji otomatiği",
                 "auto_hint": "Bu ağ için en iyi strateji otomatik bulunur. Hiçbiri çalışmazsa yeni bir strateji yazılır.",
@@ -1848,6 +1947,35 @@ body.light-theme #error-overlay {
                 "pause_openwifi_desc": "Пауза в сетях без пароля (NONE/OWE) и в списке имён, чтобы открылась страница входа",
                 "pause_portal": "Останавливать на странице входа",
                 "pause_portal_desc": "Пауза, когда обнаружен портал авторизации",
+                "pause_enterprise": "Останавливать в WPA-Enterprise",
+                "pause_enterprise_desc": "Выключать zapret в корпоративных сетях EAP/802.1X (по умолчанию включено)",
+                "wifi_title": "Wi-Fi сети",
+                "wifi_open_list": "Дополнительно останавливать в сетях",
+                "wifi_open_list_desc": "Если протокол (NONE / OWE / Enterprise) не определяется, добавьте имя сюда. Один фрагмент в строке, без учёта регистра, # — комментарий.",
+                "wifi_keep_list": "Никогда не останавливать в сетях",
+                "wifi_keep_list_desc": "В этих сетях zapret всегда включён — отменяет и правило протокола, и список выше.",
+                "wifi_save": "Сохранить списки Wi-Fi",
+                "wifi_detect_hint": "Определение по протоколу ловит открытые (NONE), Enhanced Open (OWE) и корпоративные (EAP) сети независимо от имени.",
+                "health_wifi": "Безопасность Wi-Fi",
+                "wifi_class_open": "Открытая (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Корпоративная (EAP)",
+                "wifi_class_secured": "Личная (PSK/SAE)",
+                "wifi_class_unknown": "Неизвестно",
+                "wifi_class_na": "Не Wi-Fi",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Корпоративная сеть (EAP)",
+                "toast_pause_enhanced_open": "Сеть Enhanced Open → zapret остановлен",
+                "toast_pause_wifi_enterprise": "Корпоративная сеть (EAP) → zapret остановлен",
+                "row_toggle_hint": "Нажмите: запустить/остановить zapret",
+                "row_toggle_hint_dnscrypt": "Нажмите: включить/выключить dnscrypt",
+                "status_disabled": "Выкл",
+                "status_starting": "Запуск…",
+                "status_stopping": "Остановка…",
+                "toast_slow": "Ещё выполняется в фоне…",
+                "toast_dnscrypt_on": "DNS-часть включена",
+                "toast_dnscrypt_off": "DNS-часть выключена — DNS идёт через системный резолвер",
+                "wifi_saved": "Списки Wi-Fi сохранены",
                 "health_check_now": "Проверить сейчас",
                 "auto_title": "Автопилот стратегий",
                 "auto_hint": "Для этой сети автоматически подбирается лучшая стратегия. Если ничего не работает — стратегия будет написана заново.",
@@ -2017,6 +2145,35 @@ body.light-theme #error-overlay {
                 "pause_openwifi_desc": "Pause on unsecured (NONE/OWE) networks and on the listed names so the login page can open",
                 "pause_portal": "Stop on a captive portal",
                 "pause_portal_desc": "Pause when a hotel/café login page is detected",
+                "pause_enterprise": "Stop on WPA-Enterprise",
+                "pause_enterprise_desc": "Turn zapret off on EAP/802.1X corporate networks (on by default)",
+                "wifi_title": "Wi-Fi networks",
+                "wifi_open_list": "Also suspend on these networks",
+                "wifi_open_list_desc": "If the protocol (NONE / OWE / Enterprise) cannot be detected, add the name here. One fragment per line, case-insensitive, # comments.",
+                "wifi_keep_list": "Never suspend on these networks",
+                "wifi_keep_list_desc": "Zapret always stays on here — overrides both the protocol rule and the list above.",
+                "wifi_save": "Save Wi-Fi lists",
+                "wifi_detect_hint": "Protocol detection catches open (NONE), Enhanced Open (OWE) and WPA-Enterprise networks without looking at the name.",
+                "health_wifi": "Wi-Fi security",
+                "wifi_class_open": "Open (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Enterprise (EAP)",
+                "wifi_class_secured": "Personal (PSK/SAE)",
+                "wifi_class_unknown": "Unknown",
+                "wifi_class_na": "Not Wi-Fi",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Enterprise network (EAP)",
+                "toast_pause_enhanced_open": "Enhanced Open network → zapret stopped",
+                "toast_pause_wifi_enterprise": "Enterprise (EAP) network → zapret stopped",
+                "row_toggle_hint": "Tap to start/stop zapret",
+                "row_toggle_hint_dnscrypt": "Tap to switch dnscrypt",
+                "status_disabled": "Off",
+                "status_starting": "Starting…",
+                "status_stopping": "Stopping…",
+                "toast_slow": "Still working in the background…",
+                "toast_dnscrypt_on": "DNS half enabled",
+                "toast_dnscrypt_off": "DNS half disabled — DNS uses the system resolver",
+                "wifi_saved": "Wi-Fi lists saved",
                 "health_check_now": "Check now",
                 "auto_title": "Strategy autopilot",
                 "auto_hint": "The best strategy for this network is found automatically. If none works, a new strategy is written.",
@@ -2159,6 +2316,13 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const CLI = `${MODPATH}/system/bin/zapret`;
                 const statusNfqws = document.getElementById('status-nfqws');
                 const statusDnscrypt = document.getElementById('status-dnscrypt');
+                const rowZapret = document.getElementById('row-zapret');
+                const rowDnscrypt = document.getElementById('row-dnscrypt');
+                const togglePauseEnterprise = document.getElementById('toggle-pause-enterprise');
+                const wifiOpenList = document.getElementById('wifi-open-list');
+                const wifiKeepList = document.getElementById('wifi-keep-list');
+                const btnWifiSave = document.getElementById('btn-wifi-save');
+                const healthWifiEl = document.getElementById('health-wifi');
                 const btnPrimary = document.getElementById('btn-primary');
                 const btnPrimaryIcon = document.getElementById('btn-primary-icon');
                 const btnPrimaryText = document.getElementById('btn-primary-text');
@@ -2257,8 +2421,25 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 Object.keys(fileContents).forEach(path => {
                     isDirty[path] = false;
                 });
-                const updateStatusIndicator = (element, status) => {
+                // v77: a status row is also a switch, so it has two extra looks:
+                // "pending" while the change is in flight (pulsing dot, not
+                // clickable) and "disabled" for the switched-off DNS half.
+                const updateStatusIndicator = (element, status, opts) => {
+                    if (!element) return;
                     const textEl = element.querySelector('.text');
+                    const o = opts || {};
+                    element.classList.remove('pending', 'disabled');
+                    if (o.pending) {
+                        element.classList.add('pending');
+                        if (textEl) textEl.textContent = o.label || '…';
+                        return;
+                    }
+                    if (o.disabled) {
+                        element.classList.remove('running');
+                        element.classList.add('disabled', 'stopped');
+                        if (textEl) textEl.textContent = o.label || (langData.status_disabled || 'Off');
+                        return;
+                    }
                     if (status === 'Running') {
                         element.classList.add('running');
                         element.classList.remove('stopped');
@@ -2317,7 +2498,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 // root-shell spawns — this is the bulk of the polling cost. Newline is
                 // used as the separator because config values are single-line and \n is
                 // the only printf escape guaranteed across toybox/mksh on Android.
-                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass', 'auto-optimize', 'network-watch', 'health-autorestart', 'pause-vpn', 'pause-open-wifi', 'pause-captive-portal', 'advanced-ui'];
+                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass', 'auto-optimize', 'network-watch', 'health-autorestart', 'pause-vpn', 'pause-open-wifi', 'pause-wifi-enterprise', 'pause-captive-portal', 'dnscrypt', 'advanced-ui'];
                 const T = (key, fallback) => langData[key] || fallback || key;
                 const readState = async () => {
                     const reads = CFG_KEYS.map(k => `printf '%s=%s\\n' '${k}' "$(cat ${MODPATH}/config/${k} 2>/dev/null)"`);
@@ -2342,12 +2523,22 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     });
                     return map;
                 };
-                const applyState = (st) => {
-                    const nfqwsRunning = st.nfqws === '1';
-                    const dnscryptRunning = st.dnscrypt === '1';
-                    updateStatusIndicator(statusNfqws, nfqwsRunning ? 'Running' : 'Stopped');
-                    updateStatusIndicator(statusDnscrypt, dnscryptRunning ? 'Running' : 'Stopped');
-                    if (nfqwsRunning) {
+                // ── v77: safe, fast switches ───────────────────────────────
+                // Every start/stop goes through one runner: it takes a lock (no
+                // double taps, no mirror-image commands), shows the target state
+                // immediately, and only clears the lock once the shell command is
+                // really done or the poll timed out. A failure always lands back
+                // in a truthful state instead of leaving the UI spinning.
+                let serviceBusy = false;
+                let dnscryptBusy = false;
+                let zapretRunning = false;
+                let dnscryptSwitchOn = true;
+
+                const setRowBusy = (row, busy) => { if (row) row.classList.toggle('busy', busy); };
+
+                const setPrimaryForRunning = (running) => {
+                    if (!btnPrimary || !btnPrimaryIcon || !btnPrimaryText) return;
+                    if (running) {
                         btnPrimaryIcon.innerHTML = '<path d="M6 6h12v12H6z"></path>';
                         btnPrimaryText.textContent = langData.btn_stop || 'Stop';
                         btnPrimary.dataset.action = 'stop';
@@ -2356,9 +2547,106 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         btnPrimaryText.textContent = langData.btn_start || 'Start';
                         btnPrimary.dataset.action = 'start';
                     }
-                    // Restart only makes sense while the service runs (i.e. when the
-                    // primary button shows "Stop"); disable it when stopped.
-                    btnRestart.disabled = !nfqwsRunning;
+                    // Restart only makes sense while the service runs.
+                    if (btnRestart) btnRestart.disabled = !running || serviceBusy;
+                };
+
+                const setSwitchLabels = () => {
+                    if (rowZapret) rowZapret.title = T('row_toggle_hint', 'Tap to start/stop zapret');
+                    if (rowDnscrypt) {
+                        rowDnscrypt.title = dnscryptSwitchOn
+                            ? T('row_toggle_hint_dnscrypt', 'Tap to switch dnscrypt')
+                            : `${T('row_toggle_hint_dnscrypt', 'Tap to switch dnscrypt')} (+${T('status_disabled', 'Off')})`;
+                    }
+                };
+
+                // Poll nfqws quickly (300 ms) — the CLI is detached, so this is the
+                // only thing standing between the tap and the real state.
+                const waitForZapretFast = async (wantRunning, timeout) => {
+                    const started = Date.now();
+                    while (Date.now() - started < (timeout || 15000)) {
+                        const running = (await run('{ pgrep -x nfqws || pgrep -x nfqws2; } >/dev/null 2>&1 && echo 1 || echo 0')) === '1';
+                        if (running === wantRunning) return true;
+                        await new Promise(res => setTimeout(res, 300));
+                    }
+                    return false;
+                };
+
+                const applyServiceState = async (wantRun) => {
+                    if (serviceBusy) return;
+                    serviceBusy = true;
+                    setRowBusy(rowZapret, true);
+                    setRowBusy(rowDnscrypt, true);
+                    if (btnPrimary) btnPrimary.disabled = true;
+                    if (btnRestart) btnRestart.disabled = true;
+                    updateStatusIndicator(statusNfqws, '', {
+                        pending: true,
+                        label: wantRun ? T('status_starting', 'Starting…') : T('status_stopping', 'Stopping…')
+                    });
+                    try {
+                        await launchDetached(`sh ${CLI} ${wantRun ? 'start' : 'stop'}`);
+                        const ok = await waitForZapretFast(wantRun, wantRun ? 15000 : 9000);
+                        if (!ok) {
+                            // Not an error: a first start does a lot of setup. Say so
+                            // instead of pretending it failed.
+                            showToast(T('toast_slow', 'Still working in the background…'));
+                        }
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        serviceBusy = false;
+                        setRowBusy(rowZapret, false);
+                        setRowBusy(rowDnscrypt, false);
+                        if (btnPrimary) btnPrimary.disabled = false;
+                        await fetchState();
+                        await fetchSupervision();
+                    }
+                };
+
+                const toggleDnscrypt = async () => {
+                    if (dnscryptBusy || serviceBusy) return;
+                    dnscryptBusy = true;
+                    setRowBusy(rowDnscrypt, true);
+                    const turningOn = !dnscryptSwitchOn;
+                    updateStatusIndicator(statusDnscrypt, '', {
+                        pending: true,
+                        label: turningOn ? T('status_starting', 'Starting…') : T('status_stopping', 'Stopping…')
+                    });
+                    try {
+                        await run(`sh ${CLI} dnscrypt ${turningOn ? 'on' : 'off'}`);
+                        showToast(turningOn
+                            ? T('toast_dnscrypt_on', 'DNS half enabled')
+                            : T('toast_dnscrypt_off', 'DNS half disabled — DNS uses the system resolver'));
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        dnscryptBusy = false;
+                        setRowBusy(rowDnscrypt, false);
+                        await fetchState();
+                    }
+                };
+
+                const applyState = (st) => {
+                    const nfqwsRunning = st.nfqws === '1';
+                    const dnscryptRunning = st.dnscrypt === '1';
+                    zapretRunning = nfqwsRunning;
+                    dnscryptSwitchOn = st.dnscrypt !== '0';
+                    // A poll that lands mid-change must not fight the optimistic
+                    // state the switch already shows.
+                    if (!serviceBusy) {
+                        updateStatusIndicator(statusNfqws, nfqwsRunning ? 'Running' : 'Stopped');
+                        setPrimaryForRunning(nfqwsRunning);
+                    }
+                    if (!dnscryptBusy) {
+                        if (dnscryptSwitchOn) {
+                            updateStatusIndicator(statusDnscrypt, dnscryptRunning ? 'Running' : 'Stopped');
+                        } else {
+                            updateStatusIndicator(statusDnscrypt, '', { disabled: true });
+                        }
+                    }
+                    setSwitchLabels();
                     if (engineInfo) {
                         const eng = st.engine === '2' ? '2 (nfqws2)' : '1 (nfqws)';
                         engineInfo.textContent = `${langData.engine_label || 'Engine'}: zapret${eng}`;
@@ -2387,6 +2675,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     if (togglePauseVpn) togglePauseVpn.checked = st['pause-vpn'] !== '0';
                     if (togglePauseOpenWifi) togglePauseOpenWifi.checked = st['pause-open-wifi'] !== '0';
                     if (togglePausePortal) togglePausePortal.checked = st['pause-captive-portal'] !== '0';
+                    if (togglePauseEnterprise) togglePauseEnterprise.checked = st['pause-wifi-enterprise'] !== '0';
                     toggleAutorestart.checked = st['health-autorestart'] !== '0';
                     if (st['advanced-ui'] !== undefined) {
                         const cfgAdv = st['advanced-ui'] === '1';
@@ -2572,10 +2861,23 @@ async function waitForZapret(wantRunning, timeout = 25000) {
 
                 // Map the watchdog's pause reasons to human text. Kept in one
                 // place so the toast, the pill and the health card agree.
+                const wifiClassText = (value) => {
+                    switch (value) {
+                        case 'open': return T('wifi_class_open', 'Open (NONE)');
+                        case 'owe': return T('wifi_class_owe', 'Enhanced Open (OWE)');
+                        case 'enterprise': return T('wifi_class_enterprise', 'Enterprise (EAP)');
+                        case 'secured': return T('wifi_class_secured', 'Personal (PSK/SAE)');
+                        case 'unknown': return T('wifi_class_unknown', 'Unknown');
+                        default: return T('wifi_class_na', 'Not Wi-Fi');
+                    }
+                };
+
                 const pauseText = (reason) => {
                     switch (reason) {
                         case 'vpn': return T('pause_why_vpn', 'VPN is up');
                         case 'open-wifi': return T('pause_why_open_wifi', 'Open Wi-Fi');
+                        case 'enhanced-open': return T('pause_why_enhanced_open', 'Enhanced Open (OWE)');
+                        case 'wifi-enterprise': return T('pause_why_wifi_enterprise', 'Enterprise network (EAP)');
                         case 'portal': return T('pause_why_portal', 'Captive portal');
                         case 'manual': return T('pause_why_manual', 'Paused manually');
                         default: return '';
@@ -2642,6 +2944,13 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     const udp = okPill(h.udp);
                     if (healthUdp) { healthUdp.textContent = udp[1]; healthUdp.dataset.kind = udp[0]; }
                     if (healthNetwork) healthNetwork.textContent = [h.network, h.iface].filter(Boolean).join(' · ') || '—';
+                    if (healthWifiEl) {
+                        healthWifiEl.textContent = (h.transport === 'wifi')
+                            ? wifiClassText(h.wifi)
+                            : T('wifi_class_na', 'Not Wi-Fi');
+                        healthWifiEl.dataset.kind = (h.wifi === 'secured') ? 'ok'
+                            : (h.wifi === 'unknown' ? 'idle' : (h.transport === 'wifi' ? 'warn' : 'idle'));
+                    }
                     if (healthAction) healthAction.textContent = h.action === 'paused'
                         ? `${T('status_paused', 'Paused')} · ${pauseText(pauseReason) || '—'}`
                         : (h.action || '—');
@@ -2730,6 +3039,52 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     });
                 }
 
+                // ── v77: Wi-Fi lists (suspend list / keep list) ─────────────────
+                // Plain text files, exactly like config/targets.txt: one fragment
+                // per line, '#' comments. Written with the same single-quote
+                // escaping as writeConfig so nothing in a name can break the shell.
+                const WIFI_LIST_FILES = [
+                    { el: () => wifiOpenList, path: 'config/open-wifi-ssids' },
+                    { el: () => wifiKeepList, path: 'config/wifi-keep' }
+                ];
+
+                const writeTextFile = (path, text) => {
+                    const safe = String(text == null ? '' : text).replace(/'/g, "'\\''");
+                    return run(`printf '%s\\n' '${safe}' > ${MODPATH}/${path}`);
+                };
+
+                const fetchWifiLists = async () => {
+                    for (const item of WIFI_LIST_FILES) {
+                        const area = item.el();
+                        if (!area || document.activeElement === area) continue;
+                        try {
+                            area.value = await run(`cat ${MODPATH}/${item.path} 2>/dev/null || true`);
+                        } catch (e) { /* a missing file is simply empty */ }
+                    }
+                };
+
+                if (btnWifiSave) {
+                    btnWifiSave.addEventListener('click', async () => {
+                        btnWifiSave.disabled = true;
+                        try {
+                            for (const item of WIFI_LIST_FILES) {
+                                const area = item.el();
+                                if (area) await writeTextFile(item.path, area.value);
+                            }
+                            // The watchdog reads the lists on every tick; dropping the
+                            // cached Wi-Fi verdict makes the new rule apply at once.
+                            await run(`rm -f ${MODPATH}/.service/state/cache-wifi-security 2>/dev/null || true`);
+                            showToast(T('wifi_saved', 'Wi-Fi lists saved'));
+                        } catch (e) {
+                            console.error(e);
+                            showToast(T('toast_error', 'Action failed'));
+                        } finally {
+                            btnWifiSave.disabled = false;
+                            await fetchWifiLists();
+                        }
+                    });
+                }
+
                 const startAutopilot = async (quick) => {
                     showLoading();
                     try {
@@ -2808,6 +3163,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 bindBoolToggle(togglePauseVpn, 'pause-vpn');
                 bindBoolToggle(togglePauseOpenWifi, 'pause-open-wifi');
                 bindBoolToggle(togglePausePortal, 'pause-captive-portal');
+                bindBoolToggle(togglePauseEnterprise, 'pause-wifi-enterprise');
                 bindBoolToggle(toggleAutorestart, 'health-autorestart');
                 if (toggleAdvanced) {
                     toggleAdvanced.addEventListener('change', () => setAdvancedMode(toggleAdvanced.checked));
@@ -2862,43 +3218,53 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const removeConfig = (name) => run(`rm -f ${MODPATH}/config/${name}`);
 
                 btnPrimary.addEventListener('click', async () => {
+                    if (serviceBusy) return;
                     const action = btnPrimary.dataset.action || 'start';
-                    showLoading();
+                    await applyServiceState(action === 'start');
+                    // Starting while suspended is legitimate (the intent is recorded),
+                    // but the payload stays down until the condition clears — say so
+                    // instead of looking broken.
+                    if (action === 'start' && lastPauseReason) {
+                        await fetchSupervision();
+                        if (lastPauseReason) showToast(pauseText(lastPauseReason));
+                    }
+                });
+                // The two status rows are switches: zapret = the whole service,
+                // dnscrypt = the DNS half only.
+                const rowToggleHandler = (fn) => (ev) => {
+                    if (ev) ev.preventDefault();
+                    fn();
+                };
+                if (rowZapret) {
+                    rowZapret.addEventListener('click', rowToggleHandler(() => applyServiceState(!zapretRunning)));
+                    rowZapret.addEventListener('keydown', (ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); applyServiceState(!zapretRunning); }
+                    });
+                }
+                if (rowDnscrypt) {
+                    rowDnscrypt.addEventListener('click', rowToggleHandler(toggleDnscrypt));
+                    rowDnscrypt.addEventListener('keydown', (ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleDnscrypt(); }
+                    });
+                }
+                btnRestart.addEventListener('click', async () => {
+                    if (serviceBusy) return;
+                    serviceBusy = true;
+                    setRowBusy(rowZapret, true);
+                    btnRestart.disabled = true;
+                    updateStatusIndicator(statusNfqws, '', { pending: true, label: T('status_starting', 'Starting…') });
                     try {
-                        if (action === 'start') {
-                            await launchDetached(`sh ${CLI} start`);
-                            await waitForZapret(true, 25000);
-                            // Starting while suspended is legitimate (the intent is
-                            // recorded), but the payload stays down until the
-                            // condition clears — say so instead of looking broken.
-                            if (lastPauseReason && !document.hidden) {
-                                await fetchSupervision();
-                                if (lastPauseReason) showToast(pauseText(lastPauseReason));
-                            }
-                        } else {
-                            // Run detached and poll — stop_module_service kills nfqws early
-                            // but then does a slower firewall cleanup; we don't want the UI
-                            // frozen on the loading overlay for the whole teardown.
-                            await launchDetached(`sh ${CLI} stop`);
-                            await waitForZapret(false, 20000);
+                        await launchDetached(`sh ${CLI} restart`);
+                        if (!(await waitForZapretFast(true, 25000))) {
+                            showToast(T('toast_slow', 'Still working in the background…'));
                         }
                     } catch (e) {
                         console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
                     } finally {
+                        serviceBusy = false;
+                        setRowBusy(rowZapret, false);
                         await fetchState();
-                        hideLoading();
-                    }
-                });
-                btnRestart.addEventListener('click', async () => {
-                    showLoading();
-                    try {
-                        await launchDetached(`sh ${CLI} restart`);
-                        await waitForZapret(true, 30000);
-                    } catch (e) {
-                        console.error(e);
-                    } finally {
-                        await fetchState();
-                        hideLoading();
                     }
                 });
                 btnUpdateLists.addEventListener('click', async () => {
@@ -3509,6 +3875,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 await fetchStrategies();   // ...so the dropdown can pre-select it
                 await fetchEditorFiles();
                 await fetchTgDcIp();
+                await fetchWifiLists();
                 await fetchSupervision();
                 hideLoading();
                 await maybeShowWelcome();

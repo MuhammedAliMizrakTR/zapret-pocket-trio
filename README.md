@@ -25,6 +25,16 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
+## What's new in v77
+
+| Area | What it does |
+| --- | --- |
+| **Wi-Fi by protocol, not by name** | The key-management class is read from the dump: **NONE** (open), **OWE / Enhanced Open** and **WPA2/WPA3-Enterprise (EAP / 802.1X)** suspend zapret + dnscrypt; **PSK / SAE** (personal) networks keep it on. Falls back to the scan-result `capabilities` line on Android 12+, where the connected network's key management is not printed. An undetectable network is left alone (conservative default). |
+| **Two lists, both editable in the WebUI** | *Also suspend on these networks* (`config/open-wifi-ssids`) forces a suspension when the protocol cannot be read; *Never suspend on these networks* (`config/wifi-keep`) is the user's override and beats every protocol rule. Saved with one button; the change applies on the next tick. |
+| **zapret / dnscrypt switches** | The two status rows are real switches: zapret starts/stops the service, dnscrypt toggles only the DNS half (its 53 → 5253 redirect is removed with it, DNS falls back to the system resolver, the DPI engine is untouched). A switched-off resolver is reported as `disabled`, never as a failure. |
+| **Safe & fast switches** | One locked runner for every start/stop/restart: no double-tap races, the target state shows immediately (pulsing “Starting…/Stopping…”), a 300 ms poll confirms it, the 10 s background poll can no longer overwrite an in-flight change, and the full-screen overlay is gone so the state stays visible. |
+| **Watchdog truthfulness** | The health file only says `healthy` when a measurement actually ran; otherwise the last real verdict (or `unknown`) is carried over, and an immediate restart is followed by a real health pass. |
+
 ## What's new in v76
 
 | Area | What it does |
@@ -79,8 +89,31 @@ su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup pause-open-wifi 1'
 su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup pause-captive-portal 1'
 ```
 
-`config/open-wifi-ssids` lists the SSID fragments that count as open
-(case-insensitive substring, one per line, `#` comments).
+**Wi-Fi rules** (`zapret setup pause-open-wifi|pause-wifi-enterprise 0|1`):
+
+| Detection | Default | Config |
+| --- | --- | --- |
+| NONE (open) | suspend | `pause-open-wifi` |
+| OWE / Enhanced Open | suspend | `pause-open-wifi` |
+| WPA2/WPA3-Enterprise (EAP / 802.1X) | suspend | `pause-wifi-enterprise` |
+| PSK / SAE (personal) | keep running | — |
+
+Two plain-text lists refine that (both editable in the WebUI, under *Wi-Fi
+networks*):
+
+- `config/open-wifi-ssids` — force a suspension by name (case-insensitive
+  substring, one per line, `#` comments). Useful when the ROM hides the key
+  management.
+- `config/wifi-keep` — never suspend on these networks; this beats both the
+  protocol rules and the suspend list.
+
+The DNS half has its own switch:
+
+```sh
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret dnscrypt status'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret dnscrypt off'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret dnscrypt on'
+```
 
 ## Roadmap
 

@@ -128,39 +128,125 @@ wifi_ssid() {
     printf '%s\n' "$_ws_ssid"
 }
 
-# open | secured | unknown   (open covers NONE and OWE / Enhanced Open)
+# ---------------------------------------------------------------------------
+# Wi-Fi security — by PROTOCOL, not by name
+#
+#   open        NONE            (no key management at all)
+#   owe         Enhanced Open   (OWE — encrypted but no password, no login)
+#   enterprise  WPA2/WPA3-Enterprise (EAP / 802.1X)
+#   secured     PSK / SAE       (WPA/WPA2/WPA3-Personal)
+#   unknown     the ROM would not tell us
+#
+# Open, Enhanced Open and Enterprise networks are the three cases where the
+# stack has to step aside by default: they are either somebody else's network or
+# they have their own authentication in front of the internet. Personal (PSK /
+# SAE) networks are the normal case, so zapret stays on there.
+#
+# The classification is only ever a hint: config/wifi-keep always wins, and
+# config/open-wifi-ssids forces a suspension regardless of the protocol (the
+# reliable escape hatch on ROMs where the dump hides the key management).
+# ---------------------------------------------------------------------------
+
+# All key-management-ish lines of the CURRENT network's configuration block.
+wifi_keymgmt_line() {
+    _wk_ssid="$1"
+    _wk_dump="$2"
+    [ -n "$_wk_dump" ] || return 0
+    printf '%s\n' "$_wk_dump" \
+        | grep -m3 -A 40 -F "SSID: \"$_wk_ssid\"" 2>/dev/null \
+        | grep -iE 'allowedKeyManagement|keymgmt|key_mgmt' 2>/dev/null \
+        | head -1
+}
+
+# Scan-result capabilities of that SSID ("[WPA2-PSK-CCMP][ESS]", "[OWE]", …).
+# Used when the configuration block does not carry a key-management line —
+# which is the norm on Android 12+ for the connected network.
+wifi_capabilities_line() {
+    _wc_ssid="$1"
+    _wc_dump="$2"
+    [ -n "$_wc_dump" ] || return 0
+    printf '%s\n' "$_wc_dump" \
+        | grep -m1 -A 8 -F "SSID: \"$_wc_ssid\"" 2>/dev/null \
+        | grep -im1 'capabilities' 2>/dev/null
+}
+
+# stdin: whatever the two helpers above produced -> one class on stdout.
+# Word-boundary matches matter: "ALLOWEDKEYMANAGEMENT" contains "OWE" and
+# "POWER" would too, so a naive substring test misclassifies every network.
+wifi_classify() {
+    _wc_all="$(tr '[:lower:]' '[:upper:]' | tr -s ' \t' ' ')"
+    [ -n "$_wc_all" ] || { printf '%s\n' unknown; return 0; }
+
+    # Order matters: OWE and Enterprise also carry WPA-ish tokens on some ROMs,
+    # and WPA3-Enterprise transition mode can list SAE next to EAP.
+    if printf '%s\n' "$_wc_all" | grep -qwE 'OWE' \
+        || printf '%s\n' "$_wc_all" | grep -qE 'ENHANCED[ _]?OPEN'; then
+        printf '%s\n' owe; return 0
+    fi
+    if printf '%s\n' "$_wc_all" | grep -qE 'ENTERPRISE|802[._]?1X|SUITE_B|RSN-EAP|WPA-EAP' \
+        || printf '%s\n' "$_wc_all" | grep -qwE 'EAP'; then
+        printf '%s\n' enterprise; return 0
+    fi
+    if printf '%s\n' "$_wc_all" | grep -qwE 'NONE'; then
+        printf '%s\n' open; return 0
+    fi
+    if printf '%s\n' "$_wc_all" | grep -qE 'PSK|SAE|WPA|RSN'; then
+        printf '%s\n' secured; return 0
+    fi
+    # Scan-result capabilities of an unsecured network are left with nothing but
+    # [ESS]/[WPS]/[IBSS] — that is exactly what "no key management" looks like.
+    case "$_wc_all" in
+        *CAPABILITIES*) printf '%s\n' open; return 0 ;;
+    esac
+    printf '%s\n' unknown
+}
+
+# open | owe | enterprise | secured | unknown
 wifi_security() {
-    _wsec_ssid="$(wifi_ssid)"
+    _wsec_ssid="$(wifi_ssid_cached)"
     if [ -z "$_wsec_ssid" ]; then
         printf '%s\n' unknown
         return 0
     fi
 
-    # 1) Explicit user list wins (robust where the ROM does not expose key mgmt).
-    if [ -f "$OPEN_WIFI_SSIDS_FILE" ]; then
-        _wsec_lc_ssid="$(printf '%s' "$_wsec_ssid" | tr '[:upper:]' '[:lower:]')"
-        while IFS= read -r _wsec_line || [ -n "$_wsec_line" ]; do
-            _wsec_line="$(printf '%s' "$_wsec_line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-            [ -n "$_wsec_line" ] || continue
-            case "$_wsec_line" in \#*) continue ;; esac
-            _wsec_pat="$(printf '%s' "$_wsec_line" | tr '[:upper:]' '[:lower:]')"
-            case "$_wsec_lc_ssid" in
-                *"$_wsec_pat"*) printf '%s\n' open; return 0 ;;
-            esac
-        done < "$OPEN_WIFI_SSIDS_FILE"
+    # ONE dumpsys per verdict (the caller caches it for CACHE_TTL seconds), and
+    # only the handful of lines around our SSID is kept: the full dump is
+    # hundreds of KB and has no business sitting in a shell variable or on disk.
+    _wsec_dump="$(dumpsys wifi 2>/dev/null | grep -m4 -A 10 -F "SSID: \"$_wsec_ssid\"" 2>/dev/null | head -44)"
+
+    _wsec_km="$(wifi_keymgmt_line "$_wsec_ssid" "$_wsec_dump")"
+    if [ -n "$_wsec_km" ]; then
+        printf '%s\n' "$_wsec_km" | wifi_classify
+        return 0
     fi
 
-    # 2) Ask the supplicant dump about the current network.
-    _wsec_dump="$(dumpsys wifi 2>/dev/null | grep -m1 -A12 "SSID: \"$_wsec_ssid\"" \
-        | grep -iE 'KeyMgmt|allowedKeyManagement|WifiConfiguration' | head -2)"
-    case "$_wsec_dump" in
-        *NONE*|*OWE*|*ENHANCED*|*"[NONE]"*|*allowedKeyManagement:\ 0*)
-            printf '%s\n' open ;;
-        *WPA*|*PSK*|*SAE*|*EAP*|*IEEE8021X*|*WAPI*)
-            printf '%s\n' secured ;;
-        *)
-            printf '%s\n' unknown ;;
-    esac
+    _wsec_caps="$(wifi_capabilities_line "$_wsec_ssid" "$_wsec_dump")"
+    if [ -n "$_wsec_caps" ]; then
+        printf '%s\n' "$_wsec_caps" | wifi_classify
+        return 0
+    fi
+
+    printf '%s\n' unknown
+}
+
+# Does the current SSID match one of the entries of a list file?
+# $1 = file, $2 = ssid, case-insensitive substring, '#' comments, blank lines ok.
+ssid_list_match() {
+    _slm_file="$1"
+    _slm_ssid="$2"
+    [ -n "$_slm_ssid" ] || return 1
+    [ -f "$_slm_file" ] || return 1
+    _slm_lc="$(printf '%s' "$_slm_ssid" | tr '[:upper:]' '[:lower:]')"
+    while IFS= read -r _slm_line || [ -n "$_slm_line" ]; do
+        _slm_line="$(printf '%s' "$_slm_line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -n "$_slm_line" ] || continue
+        case "$_slm_line" in \#*) continue ;; esac
+        _slm_pat="$(printf '%s' "$_slm_line" | tr '[:upper:]' '[:lower:]')"
+        case "$_slm_lc" in
+            *"$_slm_pat"*) return 0 ;;
+        esac
+    done < "$_slm_file"
+    return 1
 }
 
 # Captive portal probe: Android itself asks for this URL and expects a bare 204.
@@ -210,8 +296,37 @@ cache_put() {
     return 0
 }
 
+# `cmd wifi status` is a binder round-trip; the critical tick must not pay for it
+# every 5 seconds. Cached for 10s and keyed by the network fingerprint, so a
+# network change is never served from the cache.
+SSID_TTL=10
+
+wifi_ssid_cached() {
+    _wsc_cache="$STATE_DIR/cache-ssid"
+    if [ -f "$_wsc_cache" ]; then
+        _wsc_line="$(cat "$_wsc_cache" 2>/dev/null)"
+        _wsc_fp="${_wsc_line%%|*}"
+        _wsc_rest="${_wsc_line#*|}"
+        _wsc_ssid="${_wsc_rest%%|*}"
+        _wsc_ts="${_wsc_rest#*|}"
+        _wsc_now="$(date +%s 2>/dev/null)"
+        case "$_wsc_ts" in ''|*[!0-9]*) _wsc_now="" ;; esac
+        if [ -n "$_wsc_now" ] && [ "$_wsc_fp" = "$(network_fingerprint)" ] \
+            && [ $((_wsc_now - _wsc_ts)) -le "$SSID_TTL" ]; then
+            printf '%s\n' "$_wsc_ssid"
+            return 0
+        fi
+    fi
+    _wsc_ssid="$(wifi_ssid)"
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    printf '%s|%s|%s\n' "$(network_fingerprint)" "$_wsc_ssid" "$(date +%s 2>/dev/null)" \
+        > "$_wsc_cache" 2>/dev/null
+    printf '%s\n' "$_wsc_ssid"
+}
+
 wifi_security_cached() {
     _wsc_val="$(cache_get wifi-security)" && { printf '%s\n' "$_wsc_val"; return 0; }
+    rm -f "$STATE_DIR/cache-ssid" 2>/dev/null || true
     _wsc_val="$(wifi_security)"
     cache_put wifi-security "$_wsc_val"
     printf '%s\n' "$_wsc_val"
@@ -374,27 +489,43 @@ run_health_check() {
     fi
 
     # --- 2. Resolver (dnscrypt-proxy "silent kill" detection) --------------
+    # The DNS half has its own switch. When it is off, nothing about it may be
+    # reported as a fault — and a leftover proxy (started before the switch was
+    # flipped) is torn down so the 53 -> 5253 redirect cannot outlive it.
     CHECK_DNSCRYPT="fail"
-    if dnscrypt_is_running; then
-        _rhc_dns_pid="$(pidfile_get "$DNSCRYPT_PID_FILE" 2>/dev/null)"
-        [ -n "$_rhc_dns_pid" ] || _rhc_dns_pid="$(pgrep -x dnscrypt-proxy 2>/dev/null | head -1)"
-        if [ -n "$_rhc_dns_pid" ] && proc_usable "$_rhc_dns_pid"; then
-            CHECK_DNSCRYPT="ok"
-            if ! socket_listens_udp "$DNSCRYPT_PORT"; then
-                # Alive but not serving: the classic silent kill.
-                CHECK_DNSCRYPT="silent"
+    CHECK_DNS="fail"
+    if dnscrypt_enabled; then
+        if dnscrypt_is_running; then
+            _rhc_dns_pid="$(pidfile_get "$DNSCRYPT_PID_FILE" 2>/dev/null)"
+            [ -n "$_rhc_dns_pid" ] || _rhc_dns_pid="$(pgrep -x dnscrypt-proxy 2>/dev/null | head -1)"
+            if [ -n "$_rhc_dns_pid" ] && proc_usable "$_rhc_dns_pid"; then
+                CHECK_DNSCRYPT="ok"
+                if ! socket_listens_udp "$DNSCRYPT_PORT"; then
+                    # Alive but not serving: the classic silent kill.
+                    CHECK_DNSCRYPT="silent"
+                fi
             fi
+        fi
+
+        dns_probe
+        case "$?" in
+            0) CHECK_DNS="ok" ;;
+            2) CHECK_DNS="skip" ;;
+            *) CHECK_DNS="fail"; [ "$CHECK_DNSCRYPT" = "ok" ] && CHECK_DNSCRYPT="silent" ;;
+        esac
+    else
+        CHECK_DNSCRYPT="disabled"
+        # No redirect means the probe would be meaningless: the system resolver
+        # answers, not ours.
+        CHECK_DNS="skip"
+        if dnscrypt_is_running || dnscrypt_supervisor_is_running; then
+            watchdog_log "resolver switch is off but dnscrypt is still up — stopping it"
+            stop_dnscrypt_half >/dev/null 2>&1
         fi
     fi
 
-    dns_probe
-    case "$?" in
-        0) CHECK_DNS="ok" ;;
-        2) CHECK_DNS="skip" ;;
-        *) CHECK_DNS="fail"; [ "$CHECK_DNSCRYPT" = "ok" ] && CHECK_DNSCRYPT="silent" ;;
-    esac
-
-    if [ "$CHECK_NFQWS" = "ok" ] && { [ "$CHECK_DNSCRYPT" = "ok" ]; }; then
+    if [ "$CHECK_NFQWS" = "ok" ] \
+        && { [ "$CHECK_DNSCRYPT" = "ok" ] || [ "$CHECK_DNSCRYPT" = "disabled" ]; }; then
         CHECK_PROCS="ok"
     else
         CHECK_PROCS="fail"
@@ -481,9 +612,9 @@ run_health_check() {
     fi
 
     case "$CHECK_NFQWS" in ok) ;; *) CHECK_STATUS="unhealthy" ;; esac
-    case "$CHECK_DNSCRYPT" in ok) ;; *) CHECK_STATUS="unhealthy" ;; esac
+    case "$CHECK_DNSCRYPT" in ok|disabled) ;; *) CHECK_STATUS="unhealthy" ;; esac
     case "$CHECK_DNS" in
-        ok) ;;
+        ok|skip) ;;
         fail)
             # Resolver dead while the link is otherwise fine is a DNS-side failure.
             CHECK_STATUS="unhealthy"
@@ -525,7 +656,18 @@ write_health_state() {
         _rhc_failed_field="$(_prev_field failed)"
         CHECK_TG="$(_prev_field tg-proxy)"
     fi
-    [ -n "${CHECK_STATUS:-}" ] || CHECK_STATUS="$(_prev_field status)"
+    if [ "$HEALTH_RAN" != "1" ]; then
+        # critical_tick publishes "paused"/"stopped" itself; anything else here
+        # means no measurement happened yet, and claiming "healthy" would be a
+        # lie. Carry the last real verdict over, or admit we do not know.
+        case "${CHECK_STATUS:-}" in
+            paused|stopped) ;;
+            *)
+                _pp_status="$(_prev_field status)"
+                CHECK_STATUS="${_pp_status:-unknown}"
+                ;;
+        esac
+    fi
     [ -n "${CHECK_PROCS:-}" ] || CHECK_PROCS="unknown"
     [ -n "${_rhc_tcp_field:-}" ] || _rhc_tcp_field="0/0"
     [ -n "${_rhc_tcp_time:-}" ] || _rhc_tcp_time="-"
@@ -614,15 +756,21 @@ trigger_autopilot() {
 recover_payload() {
     _rp_nfqws="$1"
     _rp_dnscrypt="$2"
+    # A switched-off resolver is not a broken one: it must never trigger a
+    # "restart the DNS half" decision.
+    case "$_rp_dnscrypt" in
+        ok|disabled) _rp_dnscrypt_ok=1 ;;
+        *)           _rp_dnscrypt_ok=0 ;;
+    esac
 
-    if [ "$_rp_nfqws" != "ok" ] && [ "$_rp_dnscrypt" = "ok" ]; then
+    if [ "$_rp_nfqws" != "ok" ] && [ "$_rp_dnscrypt_ok" = "1" ]; then
         set_health_action "restart-zapret"
         watchdog_log "recovery: DPI engine down/degraded — restarting zapret only"
         record_restart
         restart_zapret_half >/dev/null 2>&1
         return 0
     fi
-    if [ "$_rp_nfqws" = "ok" ] && [ "$_rp_dnscrypt" != "ok" ]; then
+    if [ "$_rp_nfqws" = "ok" ] && [ "$_rp_dnscrypt_ok" = "0" ] && [ "$_rp_dnscrypt" != "disabled" ]; then
         set_health_action "restart-dnscrypt"
         watchdog_log "recovery: resolver down/silent — restarting dnscrypt only"
         record_restart
@@ -641,7 +789,12 @@ recover_payload() {
 # ---------------------------------------------------------------------------
 
 # Decide (from the current network) whether the payload must be suspended.
-# Prints: vpn | open-wifi | portal | ""
+# Prints: vpn | open-wifi | enhanced-open | wifi-enterprise | portal | ""
+#
+# Precedence: VPN > explicit allow-list > explicit suspend-list > protocol.
+# The two user lists beat the protocol rules on purpose — one so a wrongly
+# detected network can be rescued without disabling the feature, the other so a
+# network whose dump hides its key management can still be forced.
 pause_target() {
     if vpn_active && [ "$(config_value "$PAUSE_VPN_FILE" "1")" = "1" ]; then
         printf '%s\n' vpn
@@ -649,11 +802,35 @@ pause_target() {
     fi
 
     if [ "$(transport_kind)" = "wifi" ]; then
-        if [ "$(config_value "$PAUSE_OPEN_WIFI_FILE" "1")" = "1" ] \
-            && [ "$(wifi_security_cached)" = "open" ]; then
+        _pt_ssid="$(wifi_ssid_cached)"
+
+        # "Keep zapret on here" — the user's explicit exception.
+        if ssid_list_match "$WIFI_KEEP_FILE" "$_pt_ssid"; then
+            CAPTIVE_FLAG=0
+            printf '%s\n' ""
+            return 0
+        fi
+
+        # "Always suspend here" — name based, works on every ROM.
+        if ssid_list_match "$OPEN_WIFI_SSIDS_FILE" "$_pt_ssid"; then
             printf '%s\n' open-wifi
             return 0
         fi
+
+        # Protocol based: NONE and Enhanced Open (OWE).
+        if [ "$(config_value "$PAUSE_OPEN_WIFI_FILE" "1")" = "1" ]; then
+            case "$(wifi_security_cached)" in
+                open) printf '%s\n' open-wifi; return 0 ;;
+                owe)  printf '%s\n' enhanced-open; return 0 ;;
+            esac
+        fi
+        # Protocol based: WPA2/WPA3-Enterprise (EAP / 802.1X).
+        if [ "$(config_value "$PAUSE_ENTERPRISE_FILE" "1")" = "1" ] \
+            && [ "$(wifi_security_cached)" = "enterprise" ]; then
+            printf '%s\n' wifi-enterprise
+            return 0
+        fi
+
         if [ "$(config_value "$PAUSE_PORTAL_FILE" "1")" = "1" ]; then
             NET_CURL="$HEALTH_CURL"
             [ -n "$NET_CURL" ] || NET_CURL="$(resolve_downloader 2>/dev/null)"
@@ -762,6 +939,10 @@ critical_tick() {
             set_health_action "auto-start"
             record_restart
             start_payload
+            # Give the fresh stack a few seconds, then let the normal health pass
+            # publish what really came up (and diagnose it if nothing did).
+            sleep 3
+            return 0
         fi
         write_health_state
         return 1
@@ -800,7 +981,8 @@ watchdog_once() {
         return 1
     fi
 
-    if [ "$CHECK_INTERNET" = "fail" ] && [ "$CHECK_NFQWS" = "ok" ] && [ "$CHECK_DNSCRYPT" = "ok" ]; then
+    if [ "$CHECK_INTERNET" = "fail" ] && [ "$CHECK_NFQWS" = "ok" ] \
+        && { [ "$CHECK_DNSCRYPT" = "ok" ] || [ "$CHECK_DNSCRYPT" = "disabled" ]; }; then
         # Everything we control is fine; the link itself is down. Restarting
         # the payload would only churn sockets for nothing.
         set_health_action "network-down"

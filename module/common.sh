@@ -90,6 +90,14 @@ NET_STATE_FILE="$STATE_DIR/network"
 # already in progress (the CLI writes it around the whole operation).
 BUSY_FILE="$STATE_DIR/busy"
 
+# v77: the DNS half is switchable on its own (it owns the 53 -> 5253 redirect,
+# so turning it off falls back to the system resolver — nothing else breaks).
+DNSCRYPT_ENABLE_FILE="$CONFIG_DIR/dnscrypt"
+# Networks where the user explicitly WANTS zapret to stay on. Beats every
+# protocol rule (open / Enhanced Open / WPA-Enterprise), one substring per line.
+WIFI_KEEP_FILE="$CONFIG_DIR/wifi-keep"
+PAUSE_ENTERPRISE_FILE="$CONFIG_DIR/pause-wifi-enterprise"
+
 # v75 config keys
 GUARD_ENABLE_FILE="$CONFIG_DIR/guard"
 HEALTH_ENABLE_FILE="$CONFIG_DIR/health-monitor"
@@ -348,7 +356,13 @@ ensure_default_config() {
     set_default_file "$DESIRED_STATE_FILE" "running"
     set_default_file "$CONFIG_DIR/pause-vpn" "1"
     set_default_file "$CONFIG_DIR/pause-open-wifi" "1"
+    set_default_file "$CONFIG_DIR/pause-wifi-enterprise" "1"
     set_default_file "$CONFIG_DIR/pause-captive-portal" "1"
+    set_default_file "$DNSCRYPT_ENABLE_FILE" "1"
+    set_default_file "$WIFI_KEEP_FILE" "# Networks where zapret must stay ON (one name fragment per
+# line, case-insensitive). Beats the open / OWE / WPA-Enterprise rules and the
+# suspend list below.
+#home-enterprise"
     set_default_file "$CONFIG_DIR/pause-poll" "5"
     set_default_file "$CONFIG_DIR/recovery-poll" "10"
     set_default_file "$CONFIG_DIR/fast-recover" "1"
@@ -465,9 +479,7 @@ start_payload() {
     if [ -f "$ZAPRET_DIR/zapret.sh" ]; then
         spawn_detached "sh '$ZAPRET_DIR/zapret.sh'"
     fi
-    if [ -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
-        spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
-    fi
+    start_dnscrypt_half
     return 0
 }
 
@@ -490,6 +502,39 @@ restart_zapret_half() {
     return 0
 }
 
+# Is the user's DNS half switch on? (config/dnscrypt, default 1)
+dnscrypt_enabled() {
+    [ "$(config_value "$DNSCRYPT_ENABLE_FILE" "1")" != "0" ]
+}
+
+# Tear down ONLY the DNS half: dnscrypt-proxy, its supervisor and the 53->5253
+# redirect. Zapret (nfqws + NFQUEUE rules) is untouched, and DNS simply falls
+# back to the system resolver.
+stop_dnscrypt_half() {
+    _sdh_script="$(dnscrypt_script_path)"
+    terminate_pidfile_gracefully "$DNSCRYPT_SUP_PID_FILE"
+    terminate_pidfile_gracefully "$DNSCRYPT_PID_FILE"
+    pkill -TERM -f "$_sdh_script" >/dev/null 2>&1 || true
+    pkill -TERM -x dnscrypt-proxy >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$_sdh_script" >/dev/null 2>&1 || true
+    pkill -KILL -x dnscrypt-proxy >/dev/null 2>&1 || true
+    cleanup_dnscrypt_firewall
+    restore_dnscrypt_runtime_tweaks
+    remove_pidfile "$DNSCRYPT_SUP_PID_FILE"
+    remove_pidfile "$DNSCRYPT_PID_FILE"
+    return 0
+}
+
+# Start only the DNS half (respects the switch).
+start_dnscrypt_half() {
+    dnscrypt_enabled || return 0
+    [ -f "$DNSCRYPT_DIR/dnscrypt.sh" ] || return 0
+    dnscrypt_supervisor_is_running && dnscrypt_is_running && return 0
+    spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
+    return 0
+}
+
 # Restart only the DNS half (dnscrypt-proxy + its DNAT rules).
 restart_dnscrypt_half() {
     _rd_dnscrypt_script="$(dnscrypt_script_path)"
@@ -504,7 +549,7 @@ restart_dnscrypt_half() {
     restore_dnscrypt_runtime_tweaks
     remove_pidfile "$DNSCRYPT_SUP_PID_FILE"
     remove_pidfile "$DNSCRYPT_PID_FILE"
-    [ -f "$DNSCRYPT_DIR/dnscrypt.sh" ] && spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
+    start_dnscrypt_half
     return 0
 }
 
@@ -533,7 +578,8 @@ set_desired_state() {
 pause_reason() {
     _pr_val="$(config_value "$PAUSE_FILE" "" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     case "$_pr_val" in
-        vpn|open-wifi|portal|manual) printf '%s\n' "$_pr_val" ;;
+        vpn|open-wifi|enhanced-open|wifi-enterprise|portal|manual)
+            printf '%s\n' "$_pr_val" ;;
         *) printf '%s\n' "" ;;
     esac
 }

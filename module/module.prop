@@ -1,7 +1,7 @@
 id=zapret
 name=zapret Pocket Trio
-version=v76
-versionCode=76
+version=v77
+versionCode=77
 author=Muhammed Ali
-description=⚡ zapret2 DPI bypass for rooted Android — battery/SGKILL guard, self-healing health monitor, VPN/open-Wi-Fi aware suspension, automatic strategy autopilot, tr/ru/en WebUI
+description=⚡ zapret2 DPI bypass for rooted Android — battery/SGKILL guard, self-healing health monitor, VPN/Wi-Fi-protocol aware suspension, automatic strategy autopilot, tr/ru/en WebUI
 updateJson=https://raw.githubusercontent.com/MuhammedAliMizrakTR/zapret-pocket-trio/main/update.json

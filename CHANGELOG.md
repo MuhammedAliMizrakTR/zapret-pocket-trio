@@ -1,5 +1,55 @@
 # Changelog
 
+## v77 — protokol bazlı Wi-Fi, güvenli anahtarlar
+
+**Wi-Fi artık isme değil protokole bakıyor**
+- Ağ adı yerine anahtar yönetimi sınıflandırılıyor: **NONE** (açık),
+  **OWE / Enhanced Open**, **WPA2/WPA3-Enterprise (EAP / 802.1X)** → zapret ve
+  dnscrypt askıya alınır. **PSK / SAE** (kişisel ağlar) → zapret açık kalır.
+- Sınıflandırma `dumpsys wifi` yapılandırma bloğundan, bulunamazsa tarama
+  sonucu `capabilities` satırından okunur (Android 12+ bağlı ağ için anahtar
+  yönetimini göstermez). Kelime sınırı eşleşmesi kullanılır: "ALLOWED…" içindeki
+  "OWE" ya da "POWER" gibi yanlış eşleşmeler elenir.
+- Protokolü belirlenemeyen ağda muhafazakâr davranılır: askıya alınmaz.
+- `state/health` artık `wifi=open|owe|enterprise|secured|unknown` yayınlıyor;
+  WebUI sağlık kartında "Wi-Fi güvenliği" satırı gösteriliyor.
+
+**İki liste, ikisi de WebUI'da (Ayarlar → Wi-Fi ağları)**
+- *Ek olarak durdurulacak ağlar* (`config/open-wifi-ssids`): protokol
+  algılanamadığında adla zorla askıya alma.
+- *Asla durdurulmayacak ağlar* (`config/wifi-keep`): protokol kuralını ve üstteki
+  listeyi geçersiz kılan kullanıcı istisnası — "kullanıcı aksini söylemediği
+  sürece" kuralının karşılığı.
+- Listeler tek düğmeyle kaydedilir; kaydetme Wi-Fi kararının önbelleğini de
+  düşürdüğü için kural bir sonraki 5 saniyelik turda yürürlükte olur.
+- Yeni anahtar: **WPA-Enterprise'da durdur** (`config/pause-wifi-enterprise`).
+
+**zapret / dnscrypt anahtarları**
+- Durum kartındaki iki satır artık gerçek anahtar: **zapret** satırı servisi
+  başlatır/durdurur, **dnscrypt** satırı yalnızca DNS katmanını açar/kapatır.
+- dnscrypt kapatıldığında DNS 53→5253 yönlendirmesi ve proxy birlikte kaldırılır,
+  DNS sistem çözümleyicisine döner; DPI motoru etkilenmez. Sağlık tarafında
+  `dnscrypt=disabled`, `dns=skip` olarak raporlanır ve **arıza sayılmaz**;
+  kapatma sonrası kalan artık süreç watchdog tarafından temizlenir.
+- CLI: `zapret dnscrypt [status|on|off]`, `zapret setup dnscrypt 0|1`.
+
+**Anahtarlar güvenli ve hızlı**
+- Tüm başlat/durdur işlemleri tek bir kilitten geçiyor: çift dokunuş, ters
+  komut yarışı ve "yarım kalmış" arayüz yok. Dokunuş anında hedef durum
+  (nokta nabız atarak "Başlatılıyor…"/"Durduruluyor…") gösterilir, 300 ms'lik
+  hızlı yoklamayla gerçek duruma dönülür.
+- 10 saniyelik arka plan yoklaması uçuştaki değişikliğin üzerine yazmıyor.
+- Tam ekran yükleme perdesi başlat/durdur'dan kaldırıldı (kullanıcı tam da
+  izlemek istediği durumu görüyor); yalnızca düğmeler ve satır kilitleniyor.
+- Uzun süren ilk başlatmada "arka planda devam ediyor" bilgisi verilir, hata
+  durumunda arayüz yine gerçek duruma döner.
+
+**Watchdog düzeltmeleri**
+- Sağlık dosyası artık ölçüm yapılmadan "healthy" yazmıyor: ölçüm yoksa son
+  gerçek karar taşınır, o da yoksa `unknown` yazılır.
+- Ölü yük yeniden başlatıldıktan sonra kısa bir bekleme ile sağlık turu çalışır,
+  böylece ne ayağa kalktığı (ya da kalkmadığı) kayda geçer.
+
 ## v76 — ağ farkındalığı ve canlı kurulum
 
 **Suspension (VPN / açık Wi-Fi / giriş portalı)**

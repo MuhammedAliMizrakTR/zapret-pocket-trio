@@ -507,7 +507,9 @@ command_info() {
     echo "  setup network-watch [1|0]          - React to network changes"
     echo "  setup auto-optimize [1|0]          - Auto-run the strategy autopilot on failure"
     echo "  setup pause-vpn [1|0]              - Suspend zapret while a VPN/tunnel is up"
-    echo "  setup pause-open-wifi [1|0]        - Suspend zapret on open (NONE/OWE) Wi-Fi"
+    echo "  setup pause-open-wifi [1|0]        - Suspend zapret on open / Enhanced Open (NONE/OWE) Wi-Fi"
+    echo "  setup pause-wifi-enterprise [1|0]  - Suspend zapret on WPA2/WPA3-Enterprise (EAP) Wi-Fi"
+    echo "  setup dnscrypt [1|0]               - Enable/disable the DNS half"
     echo "  setup pause-captive-portal [1|0]   - Suspend zapret behind a captive portal"
     echo "  setup advanced-ui [1|0]            - Show legacy engine options in the WebUI"
     echo "  setup language [auto|tr|ru|en]     - WebUI language"
@@ -530,6 +532,7 @@ command_info() {
     echo "  install [--live]                   - Take over a freshly installed module (no reboot)"
     echo "  autopilot [start|quick|status|stop] - Find and apply the best strategy"
     echo "  health                             - Run one health pass and print it"
+    echo "  dnscrypt [status|on|off]           - Switch the DNS half (dnscrypt-proxy)"
     echo "  telegram-bypass [on|off]           - Enable/disable Telegram bypass (tg-ws-proxy)"
     echo "  telegram-bypass status             - Show Telegram bypass status"
     echo "  telegram-bypass link               - Print MTProto proxy deep link"
@@ -697,6 +700,9 @@ set_boolean_file() {
 module_stack_is_running() {
     service_is_running || return 1
     nfqws_is_running || return 1
+    # The DNS half is optional: when the user switched it off, the stack is
+    # complete without it (turning it off must never look like a failure).
+    dnscrypt_enabled || return 0
     dnscrypt_supervisor_is_running || return 1
     dnscrypt_is_running || return 1
     return 0
@@ -748,14 +754,16 @@ start_service() {
         return 1
     fi
 
-    if [ ! -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
-        echo "! dnscrypt.sh not found"
-        return 1
-    fi
+    if dnscrypt_enabled; then
+        if [ ! -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
+            echo "! dnscrypt.sh not found"
+            return 1
+        fi
 
-    if [ ! -x "$DNSCRYPT_DIR/dnscrypt-proxy" ]; then
-        echo "! dnscrypt-proxy not found"
-        return 1
+        if [ ! -x "$DNSCRYPT_DIR/dnscrypt-proxy" ]; then
+            echo "! dnscrypt-proxy not found"
+            return 1
+        fi
     fi
 
     if module_stack_is_running; then
@@ -782,7 +790,7 @@ start_service() {
         started_any=1
     fi
 
-    if ! dnscrypt_supervisor_is_running || ! dnscrypt_is_running; then
+    if dnscrypt_enabled && { ! dnscrypt_supervisor_is_running || ! dnscrypt_is_running; }; then
         if debug_enabled; then
             debug_log "starting dnscrypt runner in foreground-attached background mode"
             CLI_DEBUG=1 sh "$DNSCRYPT_DIR/dnscrypt.sh" &
@@ -842,6 +850,8 @@ restart_service() {
 
 status_service() {
     if zapret_core_running; then
+        # A running core with the resolver switched off is still "running":
+        # dnscrypt is an optional half, not a prerequisite.
         echo "running"
         return 0
     fi
@@ -918,8 +928,14 @@ setup_command() {
         pause-open-wifi)
             set_boolean_file "pause-open-wifi" "$CONFIG_DIR/pause-open-wifi" "$value" || return 1
             ;;
+        pause-wifi-enterprise)
+            set_boolean_file "pause-wifi-enterprise" "$PAUSE_ENTERPRISE_FILE" "$value" || return 1
+            ;;
         pause-captive-portal)
             set_boolean_file "pause-captive-portal" "$CONFIG_DIR/pause-captive-portal" "$value" || return 1
+            ;;
+        dnscrypt)
+            set_boolean_file "dnscrypt" "$DNSCRYPT_ENABLE_FILE" "$value" || return 1
             ;;
         advanced-ui)
             set_boolean_file "advanced-ui" "$CONFIG_DIR/advanced-ui" "$value" || return 1
@@ -1886,6 +1902,50 @@ guard_command() {
     esac
 }
 
+# The DNS half has its own switch. Turning it off tears down dnscrypt-proxy and
+# the 53 -> 5253 redirect in one go; DNS falls back to the system resolver and
+# the DPI bypass is untouched. Turning it back on restarts only that half.
+dnscrypt_command() {
+    case "$1" in
+        ""|status)
+            if dnscrypt_enabled; then
+                echo "enabled=1"
+            else
+                echo "enabled=0"
+            fi
+            if dnscrypt_is_running; then echo "running=1"; else echo "running=0"; fi
+            ;;
+        on|1|enable)
+            busy_mark
+            printf '1\n' > "$DNSCRYPT_ENABLE_FILE" 2>/dev/null || true
+            if zapret_core_running; then
+                echo "- DNS half enabled — starting dnscrypt"
+                start_dnscrypt_half
+                _dc_waited=0
+                while [ "$_dc_waited" -lt 6 ]; do
+                    dnscrypt_is_running && break
+                    sleep 1
+                    _dc_waited=$((_dc_waited + 1))
+                done
+            fi
+            busy_clear
+            echo "- DNS half: on"
+            ;;
+        off|0|disable)
+            busy_mark
+            printf '0\n' > "$DNSCRYPT_ENABLE_FILE" 2>/dev/null || true
+            echo "- DNS half disabled — stopping dnscrypt"
+            stop_dnscrypt_half
+            busy_clear
+            echo "- DNS half: off"
+            ;;
+        *)
+            echo "! Usage: zapret dnscrypt [status|on|off]"
+            return 1
+            ;;
+    esac
+}
+
 watchdog_command() {
     case "$1" in
         ""|status)
@@ -2094,6 +2154,7 @@ info_command() {
     printf 'engine=%s\n' "$(current_engine)"
     printf 'nfqws=%s\n' "$_i_nfqws"
     printf 'dnscrypt=%s\n' "$_i_dnscrypt"
+    printf 'dnscrypt-enabled=%s\n' "$(dnscrypt_enabled && echo 1 || echo 0)"
     printf 'guard=%s\n' "$_i_guard"
     printf 'watchdog=%s\n' "$_i_watchdog"
     printf 'autopilot=%s\n' "$_i_autopilot"
@@ -2133,6 +2194,7 @@ case "$1" in
     watchdog) shift; watchdog_command "$@" ;;
     autopilot) shift; autopilot_command "$@" ;;
     health) health_command ;;
+    dnscrypt) shift; dnscrypt_command "$@" ;;
     install) shift; install_command "$@" ;;
     install-run) shift; install_run "$@" ;;
     lang|language) shift; language_command "$@" ;;
