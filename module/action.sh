@@ -1,4 +1,8 @@
 #!/system/bin/sh
+# Volume-key action in the Magisk / KernelSU manager.
+#
+# Acts as a start/stop toggle and then prints a one-screen summary, because the
+# most common question after "it stopped working" is "what is actually up?".
 
 MODPATH="/data/adb/modules/zapret"
 echo "! Please wait, this action takes some time"
@@ -17,3 +21,10 @@ case "$status" in
         sh "$MODPATH/system/bin/zapret" start
         ;;
 esac
+
+echo ""
+sh "$MODPATH/system/bin/zapret" info 2>/dev/null | sed 's/^/  /'
+echo ""
+sh "$MODPATH/system/bin/zapret" health 2>/dev/null | sed 's/^/  /'
+echo ""
+echo "- Tip: 'zapret autopilot quick' finds a working strategy for this network"

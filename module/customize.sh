@@ -64,6 +64,12 @@ preserve_user_data_for_update() {
   cp -af "$FINALMODPATH/list/ipset-exclude-user.txt" "$MODUPDATEPATH/list/ipset-exclude-user.txt" 2>/dev/null || true
   cp -af "$FINALMODPATH/list/ipset-wssize-user.txt" "$MODUPDATEPATH/list/ipset-wssize-user.txt" 2>/dev/null || true
 
+  # v75 supervision settings live in config/, so they are preserved together with
+  # everything else. User reachability targets are preserved explicitly because
+  # they are user data even though they sit in config/.
+  cp -af "$FINALMODPATH/config/targets.txt" "$MODUPDATEPATH/config/targets.txt" 2>/dev/null || true
+  cp -af "$FINALMODPATH/config/guard-whitelist" "$MODUPDATEPATH/config/guard-whitelist" 2>/dev/null || true
+
   # User overlays for the dnscrypt lists (cloaking / blocked-names / blocked-ips)
   mkdir -p "$MODUPDATEPATH/dnscrypt"
   cp -af "$FINALMODPATH/dnscrypt/cloaking-rules-user.txt" "$MODUPDATEPATH/dnscrypt/cloaking-rules-user.txt" 2>/dev/null || true
@@ -145,5 +151,36 @@ prepare_binaries() {
 }
 prepare_binaries
 
+# v75: supervision layer (guard / watchdog / autopilot) must be executable.
+if [ -d "$MODPATH/core" ]; then
+  chmod 0755 "$MODPATH/core" 2>/dev/null || true
+  for _core_file in "$MODPATH"/core/*.sh; do
+    [ -f "$_core_file" ] && chmod 0755 "$_core_file" 2>/dev/null
+  done
+  ui_print "- supervision layer: installed"
+fi
+
 set_perm_recursive "$MODPATH" 0 2000 0755 0755
-ui_print "* sevcator.t.me | sevcator.github.io *"
+
+# Seed the v75 defaults (engine=zapret2/general_z2, guard + watchdog on) and
+# apply the battery/SGKill exemptions once, right now, so the root manager is
+# already protected during the very first boot after install.
+if [ -f "$MODPATH/common.sh" ]; then
+  . "$MODPATH/common.sh"
+  ensure_layout
+  ensure_default_config
+  if [ -f "$MODPATH/core/guard.sh" ]; then
+    sh "$MODPATH/core/guard.sh" apply >/dev/null 2>&1 || true
+    _gm="$(cat "$MODPATH/config/root-manager" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    [ -n "$_gm" ] && ui_print "- root manager detected: $_gm"
+  fi
+  _def_strategy="$(cat "$MODPATH/config/current-strategy" 2>/dev/null)"
+  _def_engine=1
+  if [ -f "$MODPATH/strategy/$_def_strategy.sh" ]; then
+    _def_e="$(grep -oE 'ZAPRET=[12]' "$MODPATH/strategy/$_def_strategy.sh" 2>/dev/null | tail -1 | sed 's/ZAPRET=//')"
+    [ -n "$_def_e" ] && _def_engine="$_def_e"
+  fi
+  ui_print "- default engine: zapret$_def_engine ($_def_strategy)"
+fi
+
+ui_print "* zapret-pocket-trio | webui by Muhammed Ali *"

@@ -29,6 +29,18 @@ fi
 
 ensure_telegram_bypass_defaults
 
+# ---------------------------------------------------------------------------
+# v75: protection BEFORE anything else.
+#
+# The root manager is the thing that keeps the module alive: if Android's Doze /
+# vendor cleaner / phantom-process killer takes it down during boot, nothing else
+# on this list survives. So the guard runs first, synchronously, and only then do
+# we hand over to the resident daemon (start_service -> start_module_extras).
+# ---------------------------------------------------------------------------
+if [ -f "$CORE_DIR/guard.sh" ] && [ "$(config_value "$GUARD_ENABLE_FILE" "1")" = "1" ]; then
+    sh "$CORE_DIR/guard.sh" apply >/dev/null 2>&1 &
+fi
+
 # Start services via CLI (handles pidfile checks, firewall setup, etc.)
 if [ -f "$MODPATH/system/bin/zapret" ]; then
     nohup sh "$MODPATH/system/bin/zapret" start >/dev/null 2>&1 &
@@ -36,3 +48,21 @@ fi
 
 # Start Telegram bypass proxy after a delay (needs network up)
 (sleep 15; start_tg_ws_proxy) &
+
+# Give the stack a moment, then make sure both supervisors are resident even if
+# the CLI start path was still busy (it re-checks pidfiles, so this is safe).
+(
+    sleep 25
+    start_module_extras
+) &
+
+# Deferred one-shot optimisation requested from the onboarding screen. It waits
+# for a settled network and runs in "quick" mode so it cannot stall the boot.
+(
+    sleep 90
+    if [ "$(cat "$MODPATH/config/autopilot-on-boot" 2>/dev/null || echo 0)" = "1" ] \
+        && [ -f "$CORE_DIR/autopilot.sh" ]; then
+        rm -f "$MODPATH/config/autopilot-on-boot"
+        pidfile_is_running "$AUTOPILOT_PID_FILE" || sh "$CORE_DIR/autopilot.sh" start --quick
+    fi
+) &

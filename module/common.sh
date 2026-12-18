@@ -63,6 +63,25 @@ ZAPRET_PID_FILE="$RUN_DIR/zapret.pid"
 NFQWS_PID_FILE="$RUN_DIR/nfqws.pid"
 DNSCRYPT_SUP_PID_FILE="$RUN_DIR/dnscrypt-supervisor.pid"
 DNSCRYPT_PID_FILE="$RUN_DIR/dnscrypt.pid"
+GUARD_PID_FILE="$RUN_DIR/guard.pid"
+WATCHDOG_PID_FILE="$RUN_DIR/watchdog.pid"
+AUTOPILOT_PID_FILE="$RUN_DIR/autopilot.pid"
+
+# v75 runtime: supervision layer (battery/SGKILL guard, health watchdog,
+# strategy autopilot). Kept under module/core/ so the module root stays tidy.
+CORE_DIR="${CORE_DIR:-$MODPATH/core}"
+HEALTH_STATE="$STATE_DIR/health"
+GUARD_STATE="$STATE_DIR/guard"
+AUTOPILOT_STATE="$STATE_DIR/autopilot"
+
+# v75 config keys
+GUARD_ENABLE_FILE="$CONFIG_DIR/guard"
+HEALTH_ENABLE_FILE="$CONFIG_DIR/health-monitor"
+NETWORK_WATCH_FILE="$CONFIG_DIR/network-watch"
+AUTO_OPTIMIZE_FILE="$CONFIG_DIR/auto-optimize"
+LANGUAGE_FILE="$CONFIG_DIR/language"
+TARGETS_FILE="$CONFIG_DIR/targets.txt"
+ROOT_MANAGER_FILE="$CONFIG_DIR/root-manager"
 
 debug_enabled() {
     [ "${CLI_DEBUG:-0}" = "1" ]
@@ -71,6 +90,48 @@ debug_enabled() {
 debug_log() {
     debug_enabled || return 0
     printf '[zapret][debug] %s\n' "$*" >&2
+}
+
+# Start a command in its own session so it survives the caller (a WebUI shell,
+# the Magisk installer, or a `su` prompt being closed). setsid is the reliable
+# path; nohup is the fallback where the ROM has no setsid.
+spawn_detached() {
+    _sd_cmd="$1"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh -c "$_sd_cmd" </dev/null >/dev/null 2>&1 &
+    else
+        nohup sh -c "$_sd_cmd" </dev/null >/dev/null 2>&1 &
+    fi
+    return 0
+}
+
+# System UI language, mapped to the languages the WebUI ships with.
+# persist.sys.locale wins on Android 8+, ro.product.locale is the
+# read-only fallback, and persist.sys.language covers very old ROMs.
+system_language() {
+    _sl_raw=""
+    for _sl_prop in persist.sys.locale ro.product.locale persist.sys.language; do
+        _sl_raw="$(getprop "$_sl_prop" 2>/dev/null)"
+        [ -n "$_sl_raw" ] && break
+    done
+    _sl_lang="$(printf '%s' "$_sl_raw" | tr -d '\r' | cut -d'-' -f1 | cut -d'_' -f1 | tr '[:upper:]' '[:lower:]')"
+    case "$_sl_lang" in
+        tr) printf '%s\n' tr ;;
+        ru) printf '%s\n' ru ;;
+        "") printf '%s\n' en ;;
+        *)  printf '%s\n' en ;;
+    esac
+}
+
+# Effective WebUI language: an explicit user choice wins, "auto"/absent follows
+# the system language. Used by the CLI (`zapret lang`) and by the WebUI, which
+# reads this so the UI matches the phone even on the very first launch.
+effective_language() {
+    _el_choice="$(config_value "$LANGUAGE_FILE" "auto" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+    case "$_el_choice" in
+        tr|ru|en) printf '%s\n' "$_el_choice" ;;
+        *) system_language ;;
+    esac
 }
 
 boot_completed() {
@@ -208,19 +269,173 @@ ensure_layout() {
     fi
 }
 
+# v75: zapret2 (nfqws2) is the default engine. `general_z2` is its most
+# broadly effective profile, so a fresh install starts there. Legacy (ZAPRET=1)
+# strategies are still shipped and selectable — but they now live behind the
+# WebUI's "advanced" switch instead of being the default.
+default_strategy_name() {
+    # zapret2 is only a sensible default when its engine is actually installed:
+    # choosing a ZAPRET=2 strategy on a device without nfqws2 would leave the
+    # service unable to start at all.
+    if [ -x "$ZAPRET_DIR/nfqws2" ] && [ -f "$STRATEGY_DIR/general_z2.sh" ]; then
+        printf '%s\n' general_z2
+        return 0
+    fi
+    if [ -x "$ZAPRET_DIR/nfqws2" ] && [ -f "$STRATEGY_DIR/Default_z2.sh" ]; then
+        printf '%s\n' Default_z2
+        return 0
+    fi
+    if [ -f "$STRATEGY_DIR/general.sh" ]; then
+        printf '%s\n' general
+        return 0
+    fi
+    printf '%s\n' Default
+}
+
+# One-time migration of the old default ("general") onto the zapret2 default.
+# A deliberate user choice is preserved: only the literal legacy default string
+# is migrated, only once, and only when the user did not opt out with
+# config/keep-legacy-engine=1.
+migrate_default_engine() {
+    [ "$(config_value "$CONFIG_DIR/keep-legacy-engine" "0")" = "1" ] && return 0
+    [ -f "$CONFIG_DIR/engine-migrated" ] && return 0
+
+    _mde_current="$(config_value "$CURRENT_STRATEGY_FILE" "")"
+    _mde_target="$(default_strategy_name)"
+    if [ "$_mde_current" = "general" ] && [ "$_mde_target" != "general" ]; then
+        printf '%s\n' "$_mde_target" > "$CURRENT_STRATEGY_FILE" 2>/dev/null || true
+    fi
+    printf '%s\n' "v75" > "$CONFIG_DIR/engine-migrated" 2>/dev/null || true
+    return 0
+}
+
 ensure_default_config() {
     ensure_layout
     migrate_legacy_config
     set_default_file "$DEBUG_FILE" "0"
     set_default_file "$BYPASS_CALLS_FILE" "0"
-    set_default_file "$CURRENT_STRATEGY_FILE" "general"
+    set_default_file "$CURRENT_STRATEGY_FILE" "$(default_strategy_name)"
+    migrate_default_engine
     set_default_file "$LIST_GENERAL_USER_FILE" ""
     set_default_file "$LIST_EXCLUDE_USER_FILE" ""
     set_default_file "$IPSET_ALL_USER_FILE" ""
     set_default_file "$IPSET_EXCLUDE_FILE" ""
     set_default_file "$IPSET_EXCLUDE_USER_FILE" ""
+    # v75 supervision defaults
+    set_default_file "$GUARD_ENABLE_FILE" "1"
+    set_default_file "$CONFIG_DIR/guard-interval" "60"
+    set_default_file "$CONFIG_DIR/guard-whitelist" "# Extra packages to keep alive (one per line)"
+    set_default_file "$HEALTH_ENABLE_FILE" "1"
+    set_default_file "$CONFIG_DIR/health-interval" "90"
+    set_default_file "$CONFIG_DIR/health-deep-every" "3"
+    set_default_file "$CONFIG_DIR/health-autorestart" "1"
+    set_default_file "$CONFIG_DIR/health-fail-threshold" "2"
+    set_default_file "$NETWORK_WATCH_FILE" "1"
+    set_default_file "$AUTO_OPTIMIZE_FILE" "1"
+    set_default_file "$CONFIG_DIR/autopilot-max" "14"
+    set_default_file "$LANGUAGE_FILE" "auto"
+    set_default_file "$CONFIG_DIR/advanced-ui" "0"
+    if [ ! -s "$TARGETS_FILE" ] && [ -f "$CORE_DIR/targets-tr.txt" ]; then
+        cp -af "$CORE_DIR/targets-tr.txt" "$TARGETS_FILE" 2>/dev/null || true
+    fi
     ensure_telegram_bypass_defaults
     cleanup_deprecated_layout
+}
+
+# ---------------------------------------------------------------------------
+# Supervision layer lifecycle (v75)
+#
+#   guard.sh      battery / SGKILL / OOM immunity for the root manager and for
+#                 the engine processes. Never restarts anything.
+#   watchdog.sh   health + network-change supervision, restarts the *payload*.
+#   autopilot.sh  on-demand strategy search (started by the UI or by the
+#                 watchdog, never kept resident).
+#
+# The payload is zapret.sh + dnscrypt.sh. Keeping the two layers separate is
+# what lets the watchdog recover the payload without killing its own supervisor.
+# ---------------------------------------------------------------------------
+supervision_enabled() {
+    [ "$(config_value "$GUARD_ENABLE_FILE" "1")" = "1" ] && return 0
+    [ "$(config_value "$HEALTH_ENABLE_FILE" "1")" = "1" ] && return 0
+    return 1
+}
+
+start_module_extras() {
+    [ -d "$CORE_DIR" ] || return 0
+
+    if [ -f "$CORE_DIR/guard.sh" ] && [ "$(config_value "$GUARD_ENABLE_FILE" "1")" = "1" ]; then
+        if ! pidfile_is_running "$GUARD_PID_FILE"; then
+            spawn_detached "sh '$CORE_DIR/guard.sh' run"
+            debug_log "spawned guard.sh"
+        fi
+    fi
+
+    if [ -f "$CORE_DIR/watchdog.sh" ] && [ "$(config_value "$HEALTH_ENABLE_FILE" "1")" = "1" ]; then
+        if ! pidfile_is_running "$WATCHDOG_PID_FILE"; then
+            spawn_detached "sh '$CORE_DIR/watchdog.sh' run"
+            debug_log "spawned watchdog.sh"
+        fi
+    fi
+    return 0
+}
+
+stop_module_extras() {
+    terminate_pidfile_gracefully "$WATCHDOG_PID_FILE"
+    pkill -TERM -f "$CORE_DIR/watchdog.sh" >/dev/null 2>&1 || true
+    terminate_pidfile_gracefully "$GUARD_PID_FILE"
+    pkill -TERM -f "$CORE_DIR/guard.sh" >/dev/null 2>&1 || true
+    # NOTE: the autopilot is deliberately NOT killed here. `zapret test` (which
+    # the autopilot drives) stops the service stack, and that teardown runs
+    # through stop_module_service -> stop_module_extras: killing the autopilot
+    # from there would kill the very job that is running the test. It is
+    # stopped only by an explicit `zapret autopilot stop`.
+    return 0
+}
+
+# Is the DPI/DNS payload up right now?
+payload_running() {
+    service_is_running || nfqws_is_running || dnscrypt_is_running || return 1
+    return 0
+}
+
+# Restart ONLY the payload (zapret + dnscrypt), leaving guard/watchdog alive.
+# The watchdog calls this, so it must never touch the supervision layer.
+restart_payload() {
+    _rp_dnscrypt_script="$(dnscrypt_script_path)"
+    terminate_pidfile_gracefully "$ZAPRET_PID_FILE"
+    terminate_pidfile_gracefully "$NFQWS_PID_FILE"
+    terminate_pidfile_gracefully "$DNSCRYPT_SUP_PID_FILE"
+    terminate_pidfile_gracefully "$DNSCRYPT_PID_FILE"
+
+    pkill -TERM -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$_rp_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -TERM -x nfqws >/dev/null 2>&1 || true
+    pkill -TERM -x nfqws2 >/dev/null 2>&1 || true
+    pkill -TERM -x dnscrypt-proxy >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$_rp_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -KILL -x nfqws >/dev/null 2>&1 || true
+    pkill -KILL -x nfqws2 >/dev/null 2>&1 || true
+    pkill -KILL -x dnscrypt-proxy >/dev/null 2>&1 || true
+
+    cleanup_all_firewall
+    restore_dnscrypt_runtime_tweaks
+    restore_optional_network_tweaks
+
+    remove_pidfile "$ZAPRET_PID_FILE"
+    remove_pidfile "$NFQWS_PID_FILE"
+    remove_pidfile "$DNSCRYPT_SUP_PID_FILE"
+    remove_pidfile "$DNSCRYPT_PID_FILE"
+
+    # Re-arm both halves; they set up their own firewall rules on start.
+    if [ -f "$ZAPRET_DIR/zapret.sh" ]; then
+        spawn_detached "sh '$ZAPRET_DIR/zapret.sh'"
+    fi
+    if [ -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
+        spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
+    fi
+    return 0
 }
 
 ensure_runtime_files() {
@@ -1018,6 +1233,9 @@ tg_proxy_deep_link() {
 }
 
 stop_module_service() {
+    # Stop the supervisors first: a live watchdog would otherwise see the
+    # payload disappear mid-teardown and try to restart it.
+    stop_module_extras
     _dnscrypt_script="$(dnscrypt_script_path)"
     terminate_pidfile_gracefully "$ZAPRET_PID_FILE"
     terminate_pidfile_gracefully "$NFQWS_PID_FILE"
