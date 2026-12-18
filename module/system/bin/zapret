@@ -2111,12 +2111,17 @@ install_run() {
     # user data (config/, list/user files and dnscrypt/*-user.txt are kept).
     rm -rf /data/adb/modules_update/zapret 2>/dev/null || true
     cleanup_deprecated_layout >/dev/null 2>&1 || true
+    # A live update is often applied by unzipping the tree over the module dir,
+    # and zip does not carry the executable bit reliably: fix the whole tree once.
     if [ -d "$CORE_DIR" ]; then
         chmod 0755 "$CORE_DIR" 2>/dev/null || true
         for _ir_f in "$CORE_DIR"/*.sh; do
             [ -f "$_ir_f" ] && chmod 0755 "$_ir_f" 2>/dev/null
         done
     fi
+    chmod 0755 "$MODPATH"/*.sh 2>/dev/null || true
+    chmod 0755 "$ZAPRET_DIR"/*.sh 2>/dev/null || true
+    chmod 0755 "$DNSCRYPT_DIR"/*.sh 2>/dev/null || true
     chmod 0755 "$MODPATH/system/bin/zapret" 2>/dev/null || true
     [ -f "$MODPATH/core/guard.sh" ] && sh "$MODPATH/core/guard.sh" apply >/dev/null 2>&1 || true
 
