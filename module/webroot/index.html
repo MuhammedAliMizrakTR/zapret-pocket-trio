@@ -1017,6 +1017,7 @@ body.light-theme #error-overlay {
 <div class="kv-row"><span class="kv-key" data-i18n="health_tcp"></span><span class="kv-val" id="health-tcp">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_udp"></span><span class="kv-val" id="health-udp">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_network"></span><span class="kv-val" id="health-network">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_pause"></span><span class="kv-val" id="health-pause">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_action"></span><span class="kv-val" id="health-action">—</span></div>
 <div class="kv-row"><span class="kv-key" data-i18n="health_checked"></span><span class="kv-val" id="health-checked">—</span></div>
 </div>
@@ -1409,6 +1410,36 @@ body.light-theme #error-overlay {
 <span class="slider"></span>
 </label>
 </div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_vpn"></label>
+<span class="hint" data-i18n="pause_vpn_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-vpn" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_openwifi"></label>
+<span class="hint" data-i18n="pause_openwifi_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-openwifi" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_portal"></label>
+<span class="hint" data-i18n="pause_portal_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-portal" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
 </div>
 </div>
 <div class="card">
@@ -1631,7 +1662,23 @@ body.light-theme #error-overlay {
                 "health_iface": "Arayüz",
                 "health_checked": "Son kontrol",
                 "health_action": "Son işlem",
+                "health_pause": "Duraklatma",
                 "health_fails": "Ardışık hata",
+                "status_paused": "Duraklatıldı",
+                "pause_why_vpn": "VPN açık",
+                "pause_why_open_wifi": "Açık Wi-Fi",
+                "pause_why_portal": "Giriş portalı",
+                "pause_why_manual": "Elle duraklatıldı",
+                "toast_pause_vpn": "VPN algılandı → zapret durduruldu",
+                "toast_pause_open_wifi": "Açık Wi-Fi algılandı → zapret durduruldu",
+                "toast_pause_portal": "Giriş portalı algılandı → zapret durduruldu",
+                "toast_resume": "Koşul kalktı → zapret yeniden başladı",
+                "pause_vpn": "VPN açılınca durdur",
+                "pause_vpn_desc": "VPN ya da tünel açıkken zapret ve dnscrypt kapalı kalsın",
+                "pause_openwifi": "Açık Wi-Fi'da durdur",
+                "pause_openwifi_desc": "Şifresiz (NONE/OWE) ağlarda ve listedeki adlarda dursun; giriş ekranı açılabilsin",
+                "pause_portal": "Giriş portalında durdur",
+                "pause_portal_desc": "Otel/kafe giriş sayfası algılanınca durdursun",
                 "health_check_now": "Şimdi kontrol et",
                 "auto_title": "Strateji otomatiği",
                 "auto_hint": "Bu ağ için en iyi strateji otomatik bulunur. Hiçbiri çalışmazsa yeni bir strateji yazılır.",
@@ -1784,7 +1831,23 @@ body.light-theme #error-overlay {
                 "health_iface": "Интерфейс",
                 "health_checked": "Проверено",
                 "health_action": "Последнее действие",
+                "health_pause": "Пауза",
                 "health_fails": "Подряд ошибок",
+                "status_paused": "Пауза",
+                "pause_why_vpn": "Включён VPN",
+                "pause_why_open_wifi": "Открытая Wi-Fi",
+                "pause_why_portal": "Страница входа",
+                "pause_why_manual": "Пауза вручную",
+                "toast_pause_vpn": "Обнаружен VPN → zapret остановлен",
+                "toast_pause_open_wifi": "Открытая Wi-Fi → zapret остановлен",
+                "toast_pause_portal": "Страница входа → zapret остановлен",
+                "toast_resume": "Условие снято → zapret снова запущен",
+                "pause_vpn": "Останавливать при VPN",
+                "pause_vpn_desc": "Держать zapret и dnscrypt выключенными, пока поднят VPN или туннель",
+                "pause_openwifi": "Останавливать в открытой Wi-Fi",
+                "pause_openwifi_desc": "Пауза в сетях без пароля (NONE/OWE) и в списке имён, чтобы открылась страница входа",
+                "pause_portal": "Останавливать на странице входа",
+                "pause_portal_desc": "Пауза, когда обнаружен портал авторизации",
                 "health_check_now": "Проверить сейчас",
                 "auto_title": "Автопилот стратегий",
                 "auto_hint": "Для этой сети автоматически подбирается лучшая стратегия. Если ничего не работает — стратегия будет написана заново.",
@@ -1937,7 +2000,23 @@ body.light-theme #error-overlay {
                 "health_iface": "Interface",
                 "health_checked": "Last check",
                 "health_action": "Last action",
+                "health_pause": "Suspended",
                 "health_fails": "Consecutive failures",
+                "status_paused": "Paused",
+                "pause_why_vpn": "VPN is up",
+                "pause_why_open_wifi": "Open Wi-Fi",
+                "pause_why_portal": "Captive portal",
+                "pause_why_manual": "Paused manually",
+                "toast_pause_vpn": "VPN detected → zapret stopped",
+                "toast_pause_open_wifi": "Open Wi-Fi detected → zapret stopped",
+                "toast_pause_portal": "Captive portal detected → zapret stopped",
+                "toast_resume": "Condition cleared → zapret started again",
+                "pause_vpn": "Stop while a VPN is up",
+                "pause_vpn_desc": "Keep zapret and dnscrypt off while a VPN or tunnel is up",
+                "pause_openwifi": "Stop on open Wi-Fi",
+                "pause_openwifi_desc": "Pause on unsecured (NONE/OWE) networks and on the listed names so the login page can open",
+                "pause_portal": "Stop on a captive portal",
+                "pause_portal_desc": "Pause when a hotel/café login page is detected",
                 "health_check_now": "Check now",
                 "auto_title": "Strategy autopilot",
                 "auto_hint": "The best strategy for this network is found automatically. If none works, a new strategy is written.",
@@ -2123,6 +2202,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const healthUdp = document.getElementById('health-udp');
                 const healthNetwork = document.getElementById('health-network');
                 const healthAction = document.getElementById('health-action');
+                const healthPause = document.getElementById('health-pause');
                 const healthChecked = document.getElementById('health-checked');
                 const btnHealthCheck = document.getElementById('btn-health-check');
                 const autoPill = document.getElementById('auto-pill');
@@ -2136,6 +2216,9 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const btnEngineZ2 = document.getElementById('btn-engine-z2');
                 const btnEngineLegacy = document.getElementById('btn-engine-legacy');
                 const toggleAutoOptimize = document.getElementById('toggle-auto-optimize');
+                const togglePauseVpn = document.getElementById('toggle-pause-vpn');
+                const togglePauseOpenWifi = document.getElementById('toggle-pause-openwifi');
+                const togglePausePortal = document.getElementById('toggle-pause-portal');
                 const toggleNetworkWatch = document.getElementById('toggle-network-watch');
                 const toggleAutorestart = document.getElementById('toggle-autorestart');
                 const toggleAdvanced = document.getElementById('toggle-advanced');
@@ -2234,7 +2317,7 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 // root-shell spawns — this is the bulk of the polling cost. Newline is
                 // used as the separator because config values are single-line and \n is
                 // the only printf escape guaranteed across toybox/mksh on Android.
-                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass', 'auto-optimize', 'network-watch', 'health-autorestart', 'advanced-ui'];
+                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass', 'auto-optimize', 'network-watch', 'health-autorestart', 'pause-vpn', 'pause-open-wifi', 'pause-captive-portal', 'advanced-ui'];
                 const T = (key, fallback) => langData[key] || fallback || key;
                 const readState = async () => {
                     const reads = CFG_KEYS.map(k => `printf '%s=%s\\n' '${k}' "$(cat ${MODPATH}/config/${k} 2>/dev/null)"`);
@@ -2300,6 +2383,10 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     // v75 supervision toggles (defaults match ensure_default_config)
                     toggleAutoOptimize.checked = st['auto-optimize'] !== '0';
                     toggleNetworkWatch.checked = st['network-watch'] !== '0';
+                    // Absent file = default on (ensure_default_config seeds "1").
+                    if (togglePauseVpn) togglePauseVpn.checked = st['pause-vpn'] !== '0';
+                    if (togglePauseOpenWifi) togglePauseOpenWifi.checked = st['pause-open-wifi'] !== '0';
+                    if (togglePausePortal) togglePausePortal.checked = st['pause-captive-portal'] !== '0';
                     toggleAutorestart.checked = st['health-autorestart'] !== '0';
                     if (st['advanced-ui'] !== undefined) {
                         const cfgAdv = st['advanced-ui'] === '1';
@@ -2483,11 +2570,42 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     : value === 'skip' ? ['idle', T('status_unknown', 'Unknown')]
                     : ['bad', T('status_failed', 'Failing')]);
 
+                // Map the watchdog's pause reasons to human text. Kept in one
+                // place so the toast, the pill and the health card agree.
+                const pauseText = (reason) => {
+                    switch (reason) {
+                        case 'vpn': return T('pause_why_vpn', 'VPN is up');
+                        case 'open-wifi': return T('pause_why_open_wifi', 'Open Wi-Fi');
+                        case 'portal': return T('pause_why_portal', 'Captive portal');
+                        case 'manual': return T('pause_why_manual', 'Paused manually');
+                        default: return '';
+                    }
+                };
+                // Last reason we told the user about. `null` means "first paint":
+                // the UI must not fire a toast just because it was opened while
+                // the payload happened to be paused.
+                let lastPauseReason = null;
+
                 const applySupervision = (st) => {
                     const g = st.guard || {};
                     const h = st.health || {};
                     const a = st.auto || {};
                     const info = st.info || {};
+
+                    // ---- suspension (VPN / open Wi-Fi / captive portal) ----
+                    const pauseReason = h.pause || info.pause || '';
+                    if (healthPause) healthPause.textContent = pauseReason ? pauseText(pauseReason) : '—';
+                    if (pauseReason !== lastPauseReason) {
+                        if (lastPauseReason !== null) {
+                            if (pauseReason) {
+                                const key = 'toast_pause_' + pauseReason.replace(/-/g, '_');
+                                showToast(T(key, pauseText(pauseReason)));
+                            } else {
+                                showToast(T('toast_resume', 'Condition cleared → zapret started again'));
+                            }
+                        }
+                        lastPauseReason = pauseReason;
+                    }
 
                     // ---- guard ----
                     const guardActive = (g.state === 'active');
@@ -2502,10 +2620,14 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     // message: nothing is broken, it is simply not running.
                     const serviceUp = info.nfqws === '1';
                     const hStatus = h.status || '';
-                    const hKind = !serviceUp ? 'idle'
-                        : (hStatus === 'healthy' ? 'ok' : (hStatus === 'unhealthy' ? 'bad' : 'idle'));
+                    // Suspended on purpose (VPN/open Wi-Fi/portal): not a fault, so
+                    // it must never look like one.
+                    const hKind = pauseReason ? 'idle'
+                        : (!serviceUp ? 'idle'
+                        : (hStatus === 'healthy' ? 'ok' : (hStatus === 'unhealthy' ? 'bad' : 'idle')));
                     setPill(healthPill, hKind,
-                        !serviceUp ? T('status_stopped', 'Stopped')
+                        pauseReason ? T('status_paused', 'Paused')
+                        : !serviceUp ? T('status_stopped', 'Stopped')
                         : hStatus === 'healthy' ? T('status_ok', 'Healthy')
                         : hStatus === 'unhealthy' ? T('status_failed', 'Failing') : '—');
                     const procs = okPill(h.procs);
@@ -2520,7 +2642,9 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     const udp = okPill(h.udp);
                     if (healthUdp) { healthUdp.textContent = udp[1]; healthUdp.dataset.kind = udp[0]; }
                     if (healthNetwork) healthNetwork.textContent = [h.network, h.iface].filter(Boolean).join(' · ') || '—';
-                    if (healthAction) healthAction.textContent = h.action || '—';
+                    if (healthAction) healthAction.textContent = h.action === 'paused'
+                        ? `${T('status_paused', 'Paused')} · ${pauseText(pauseReason) || '—'}`
+                        : (h.action || '—');
                     if (healthChecked) healthChecked.textContent = h.time || '—';
 
                     // ---- autopilot ----
@@ -2593,8 +2717,11 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         try {
                             await run(`sh ${CLI} health 2>/dev/null || true`);
                             await fetchSupervision();
-                            const st = (supervisionState.health || {}).status;
-                            showToast(st === 'healthy' ? T('status_ok', 'Healthy') : T('status_failed', 'Failing'));
+                            const hs = supervisionState.health || {};
+                            // A suspended stack is not a failure.
+                            showToast(hs.pause ? T('status_paused', 'Paused')
+                                : hs.status === 'healthy' ? T('status_ok', 'Healthy')
+                                : T('status_failed', 'Failing'));
                         } catch (e) {
                             console.error(e);
                         } finally {
@@ -2678,6 +2805,9 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 };
                 bindBoolToggle(toggleAutoOptimize, 'auto-optimize');
                 bindBoolToggle(toggleNetworkWatch, 'network-watch');
+                bindBoolToggle(togglePauseVpn, 'pause-vpn');
+                bindBoolToggle(togglePauseOpenWifi, 'pause-open-wifi');
+                bindBoolToggle(togglePausePortal, 'pause-captive-portal');
                 bindBoolToggle(toggleAutorestart, 'health-autorestart');
                 if (toggleAdvanced) {
                     toggleAdvanced.addEventListener('change', () => setAdvancedMode(toggleAdvanced.checked));
@@ -2738,6 +2868,13 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         if (action === 'start') {
                             await launchDetached(`sh ${CLI} start`);
                             await waitForZapret(true, 25000);
+                            // Starting while suspended is legitimate (the intent is
+                            // recorded), but the payload stays down until the
+                            // condition clears — say so instead of looking broken.
+                            if (lastPauseReason && !document.hidden) {
+                                await fetchSupervision();
+                                if (lastPauseReason) showToast(pauseText(lastPauseReason));
+                            }
                         } else {
                             // Run detached and poll — stop_module_service kills nfqws early
                             // but then does a slower firewall cleanup; we don't want the UI

@@ -74,6 +74,22 @@ HEALTH_STATE="$STATE_DIR/health"
 GUARD_STATE="$STATE_DIR/guard"
 AUTOPILOT_STATE="$STATE_DIR/autopilot"
 
+# v76: intent + pause.
+#   desired-state  = what the USER wants ("running" / "stopped"). Only an
+#                    explicit start/stop changes it, and the watchdog never
+#                    overrides it — that is how "the user stopped it" is told
+#                    apart from "it died".
+#   pause          = why the payload is deliberately suspended right now
+#                    (vpn / open-wifi / portal). A pause is a *condition*, not
+#                    an intent: it clears itself and the payload comes back.
+DESIRED_STATE_FILE="$CONFIG_DIR/desired-state"
+PAUSE_FILE="$CONFIG_DIR/pause"
+PAUSE_SINCE_FILE="$STATE_DIR/pause-since"
+NET_STATE_FILE="$STATE_DIR/network"
+# A "busy" marker keeps the watchdog from fighting a start/stop/restart that is
+# already in progress (the CLI writes it around the whole operation).
+BUSY_FILE="$STATE_DIR/busy"
+
 # v75 config keys
 GUARD_ENABLE_FILE="$CONFIG_DIR/guard"
 HEALTH_ENABLE_FILE="$CONFIG_DIR/health-monitor"
@@ -328,6 +344,18 @@ ensure_default_config() {
     set_default_file "$HEALTH_ENABLE_FILE" "1"
     set_default_file "$CONFIG_DIR/health-interval" "90"
     set_default_file "$CONFIG_DIR/health-deep-every" "3"
+    # v76: intent + suspension conditions
+    set_default_file "$DESIRED_STATE_FILE" "running"
+    set_default_file "$CONFIG_DIR/pause-vpn" "1"
+    set_default_file "$CONFIG_DIR/pause-open-wifi" "1"
+    set_default_file "$CONFIG_DIR/pause-captive-portal" "1"
+    set_default_file "$CONFIG_DIR/pause-poll" "5"
+    set_default_file "$CONFIG_DIR/recovery-poll" "10"
+    set_default_file "$CONFIG_DIR/fast-recover" "1"
+    set_default_file "$CONFIG_DIR/open-wifi-ssids" "# Open / Enhanced-Open (OWE) Wi-Fi names that must suspend zapret.
+# Case-insensitive substring match, one per line. Auto-detection of NONE/OWE
+# key management also works; this list is the reliable fallback.
+ibbwifi"
     set_default_file "$CONFIG_DIR/health-autorestart" "1"
     set_default_file "$CONFIG_DIR/health-fail-threshold" "2"
     set_default_file "$NETWORK_WATCH_FILE" "1"
@@ -398,23 +426,24 @@ payload_running() {
     return 0
 }
 
-# Restart ONLY the payload (zapret + dnscrypt), leaving guard/watchdog alive.
-# The watchdog calls this, so it must never touch the supervision layer.
-restart_payload() {
-    _rp_dnscrypt_script="$(dnscrypt_script_path)"
+# Tear the payload down WITHOUT touching the supervision layer. Used by the
+# watchdog when it suspends the stack (VPN / captive portal / open Wi-Fi) and
+# as the first half of restart_payload.
+stop_payload() {
+    _sp_dnscrypt_script="$(dnscrypt_script_path)"
     terminate_pidfile_gracefully "$ZAPRET_PID_FILE"
     terminate_pidfile_gracefully "$NFQWS_PID_FILE"
     terminate_pidfile_gracefully "$DNSCRYPT_SUP_PID_FILE"
     terminate_pidfile_gracefully "$DNSCRYPT_PID_FILE"
 
     pkill -TERM -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
-    pkill -TERM -f "$_rp_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -TERM -f "$_sp_dnscrypt_script" >/dev/null 2>&1 || true
     pkill -TERM -x nfqws >/dev/null 2>&1 || true
     pkill -TERM -x nfqws2 >/dev/null 2>&1 || true
     pkill -TERM -x dnscrypt-proxy >/dev/null 2>&1 || true
     sleep 1
     pkill -KILL -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
-    pkill -KILL -f "$_rp_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -KILL -f "$_sp_dnscrypt_script" >/dev/null 2>&1 || true
     pkill -KILL -x nfqws >/dev/null 2>&1 || true
     pkill -KILL -x nfqws2 >/dev/null 2>&1 || true
     pkill -KILL -x dnscrypt-proxy >/dev/null 2>&1 || true
@@ -427,8 +456,12 @@ restart_payload() {
     remove_pidfile "$NFQWS_PID_FILE"
     remove_pidfile "$DNSCRYPT_SUP_PID_FILE"
     remove_pidfile "$DNSCRYPT_PID_FILE"
+    return 0
+}
 
-    # Re-arm both halves; they set up their own firewall rules on start.
+# Bring the payload back up. Callers decide whether it *should* run; this only
+# starts it (the supervisors are re-armed by start_module_extras).
+start_payload() {
     if [ -f "$ZAPRET_DIR/zapret.sh" ]; then
         spawn_detached "sh '$ZAPRET_DIR/zapret.sh'"
     fi
@@ -436,6 +469,113 @@ restart_payload() {
         spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
     fi
     return 0
+}
+
+# Restart only the DPI engine (leaves DNS alone). A half that dies on its own
+# is recovered in ~2s instead of taking the whole stack down.
+restart_zapret_half() {
+    terminate_pidfile_gracefully "$ZAPRET_PID_FILE"
+    terminate_pidfile_gracefully "$NFQWS_PID_FILE"
+    pkill -TERM -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
+    pkill -TERM -x nfqws >/dev/null 2>&1 || true
+    pkill -TERM -x nfqws2 >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$ZAPRET_DIR/zapret.sh" >/dev/null 2>&1 || true
+    pkill -KILL -x nfqws >/dev/null 2>&1 || true
+    pkill -KILL -x nfqws2 >/dev/null 2>&1 || true
+    cleanup_zapret_firewall
+    remove_pidfile "$ZAPRET_PID_FILE"
+    remove_pidfile "$NFQWS_PID_FILE"
+    [ -f "$ZAPRET_DIR/zapret.sh" ] && spawn_detached "sh '$ZAPRET_DIR/zapret.sh'"
+    return 0
+}
+
+# Restart only the DNS half (dnscrypt-proxy + its DNAT rules).
+restart_dnscrypt_half() {
+    _rd_dnscrypt_script="$(dnscrypt_script_path)"
+    terminate_pidfile_gracefully "$DNSCRYPT_SUP_PID_FILE"
+    terminate_pidfile_gracefully "$DNSCRYPT_PID_FILE"
+    pkill -TERM -f "$_rd_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -TERM -x dnscrypt-proxy >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$_rd_dnscrypt_script" >/dev/null 2>&1 || true
+    pkill -KILL -x dnscrypt-proxy >/dev/null 2>&1 || true
+    cleanup_dnscrypt_firewall
+    restore_dnscrypt_runtime_tweaks
+    remove_pidfile "$DNSCRYPT_SUP_PID_FILE"
+    remove_pidfile "$DNSCRYPT_PID_FILE"
+    [ -f "$DNSCRYPT_DIR/dnscrypt.sh" ] && spawn_detached "sh '$DNSCRYPT_DIR/dnscrypt.sh'"
+    return 0
+}
+
+restart_payload() {
+    stop_payload
+    start_payload
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Intent / pause helpers (v76)
+# ---------------------------------------------------------------------------
+desired_state() {
+    _ds_val="$(config_value "$DESIRED_STATE_FILE" "running" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+    case "$_ds_val" in
+        stopped|stop|off) printf '%s\n' stopped ;;
+        *) printf '%s\n' running ;;
+    esac
+}
+
+set_desired_state() {
+    mkdir -p "$CONFIG_DIR" 2>/dev/null
+    printf '%s\n' "$1" > "$DESIRED_STATE_FILE" 2>/dev/null || true
+}
+
+pause_reason() {
+    _pr_val="$(config_value "$PAUSE_FILE" "" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$_pr_val" in
+        vpn|open-wifi|portal|manual) printf '%s\n' "$_pr_val" ;;
+        *) printf '%s\n' "" ;;
+    esac
+}
+
+pause_reason_set() {
+    _prs_reason="$1"
+    [ -n "$_prs_reason" ] || return 0
+    if [ "$(pause_reason)" != "$_prs_reason" ]; then
+        mkdir -p "$CONFIG_DIR" "$STATE_DIR" 2>/dev/null
+        printf '%s\n' "$_prs_reason" > "$PAUSE_FILE" 2>/dev/null || true
+        date '+%Y-%m-%d %H:%M:%S' > "$PAUSE_SINCE_FILE" 2>/dev/null || true
+    fi
+    return 0
+}
+
+pause_clear() {
+    rm -f "$PAUSE_FILE" "$PAUSE_SINCE_FILE" 2>/dev/null || true
+    return 0
+}
+
+payload_paused() {
+    [ -n "$(pause_reason)" ]
+}
+
+# --- busy marker -----------------------------------------------------------
+busy_mark() {
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    date +%s > "$BUSY_FILE" 2>/dev/null || true
+}
+
+busy_clear() {
+    rm -f "$BUSY_FILE" 2>/dev/null || true
+}
+
+# True while a manual start/stop/restart is still running (hard-capped at 120s
+# so a crashed CLI cannot freeze the supervisor forever).
+busy_active() {
+    _ba_raw="$(cat "$BUSY_FILE" 2>/dev/null)"
+    case "$_ba_raw" in ''|*[!0-9]*) return 1 ;; esac
+    _ba_now="$(date +%s 2>/dev/null)"
+    case "$_ba_now" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((_ba_now - _ba_raw)) -lt 120 ]
 }
 
 ensure_runtime_files() {

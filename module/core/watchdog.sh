@@ -1,33 +1,29 @@
 #!/system/bin/sh
 # ============================================================================
-#  zapret Pocket Trio — watchdog.sh  (v75)
+#  zapret Pocket Trio — watchdog.sh  (v76)
 #
-#  Background health supervision + network-change reaction.
+#  Health supervision, network awareness and intentional suspension.
 #
-#  Every tick it answers three questions, in this order (cheapest first):
+#  Two very different timescales live here:
 #
-#    1. "Is the engine still alive?"      nfqws/nfqws2 + dnscrypt-proxy PIDs.
-#    2. "Is plain internet still up?"     connectivitycheck.gstatic.com/204.
-#    3. "Is the bypass still working?"    TCP/TLS probes to sites blocked in TR
-#                                         plus one UDP:53 probe through the
-#                                         DNSCrypt redirect.
+#   * CRITICAL loop (every ~5s, essentially free): is the payload alive, is a
+#     VPN up, are we on an open/captive Wi-Fi, did the transport just change?
+#     This is what makes "VPN on -> zapret stops" feel instant and what makes
+#     an unrequested death recover in one tick instead of one interval.
 #
-#  It also fingerprints the active network (route + addresses). A change (Wi-Fi
-#  ↔ mobile data, new AP, VPN up/down) re-runs the full test after a short
-#  settle delay, which is when most "internet broke after switching networks"
-#  reports happen: the old conntrack entries and NFQUEUE rules no longer match,
-#  so the payload has to be re-armed.
+#   * HEALTH loop (every health-interval, default 90s): processes, resolver,
+#     blocked-site probes. Deep (TLS to blocked sites) and fast (baseline
+#     only) passes alternate so the radio is not hammered.
 #
-#  Recovery policy (all configurable, see ensure_default_config):
-#    health-autorestart=1  restart the payload after N consecutive failures
-#    auto-optimize=1       if restarts do not help, run the strategy autopilot
-#    network-watch=1       react to network changes
+#  Three states decide what happens, and they are deliberately separate:
 #
-#  The watchdog only ever restarts the *payload* (zapret + dnscrypt); it never
-#  restarts or kills the supervisors (itself, guard.sh), which is what makes it
-#  safe to run from inside the same process tree it protects.
+#     desired-state   what the USER wants (running/stopped). Never overridden.
+#     pause           a CONDITION that suspends the payload (vpn / open-wifi /
+#                     portal). Clears itself; the payload then comes back on
+#                     its own, immediately.
+#     health          the observed reality (alive? resolving? bypassing?).
 #
-#  Usage: watchdog.sh [run|once|status|stop|start]
+#  Usage: watchdog.sh [run|once|status|stop|state]
 # ============================================================================
 
 MODPATH="${MODPATH:-/data/adb/modules/zapret}"
@@ -43,13 +39,23 @@ HEALTH_AUTORESTART_FILE="$CONFIG_DIR/health-autorestart"
 HEALTH_THRESHOLD_FILE="$CONFIG_DIR/health-fail-threshold"
 NETWORK_WATCH_FILE="$CONFIG_DIR/network-watch"
 AUTO_OPTIMIZE_FILE="$CONFIG_DIR/auto-optimize"
+PAUSE_VPN_FILE="$CONFIG_DIR/pause-vpn"
+PAUSE_OPEN_WIFI_FILE="$CONFIG_DIR/pause-open-wifi"
+PAUSE_PORTAL_FILE="$CONFIG_DIR/pause-captive-portal"
+PAUSE_POLL_FILE="$CONFIG_DIR/pause-poll"
+RECOVERY_POLL_FILE="$CONFIG_DIR/recovery-poll"
+OPEN_WIFI_SSIDS_FILE="$CONFIG_DIR/open-wifi-ssids"
 TARGETS_FILE="${TARGETS_FILE:-$CONFIG_DIR/targets.txt}"
 HEALTH_STATE="$STATE_DIR/health"
 HEALTH_FAILS_FILE="$STATE_DIR/health-fails"
 HEALTH_LAST_RESTART_FILE="$STATE_DIR/health-last-restart"
 NET_FP_FILE="$STATE_DIR/network-fingerprint"
+PROBED_FP_FILE="$STATE_DIR/probed-fingerprint"
+NET_KIND_FILE="$STATE_DIR/network-kind"
 WATCHDOG_LOG="$RUN_DIR/watchdog.log"
-SETTLE_SECONDS=8
+
+CRITICAL_POLL=5
+SETTLE_SECONDS=4
 
 watchdog_log() {
     _wl_ts="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
@@ -69,33 +75,232 @@ ensure_targets_file() {
     fi
 }
 
-health_interval() {
-    _hi="$(config_value "$HEALTH_INTERVAL_FILE" "90")"
-    case "$_hi" in ''|*[!0-9]*) _hi=90 ;; esac
-    [ "$_hi" -ge 30 ] || _hi=30
-    printf '%s\n' "$_hi"
+num_or() {
+    case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
 }
 
-fail_threshold() {
-    _ft="$(config_value "$HEALTH_THRESHOLD_FILE" "2")"
-    case "$_ft" in ''|*[!0-9]*) _ft=2 ;; esac
-    [ "$_ft" -ge 1 ] || _ft=1
-    printf '%s\n' "$_ft"
+health_interval()  { num_or "$(config_value "$HEALTH_INTERVAL_FILE" "90")" 90; }
+fail_threshold()   { num_or "$(config_value "$HEALTH_THRESHOLD_FILE" "2")" 2; }
+pause_poll()       { num_or "$(config_value "$PAUSE_POLL_FILE" "5")" 5; }
+recovery_poll()    { num_or "$(config_value "$RECOVERY_POLL_FILE" "10")" 10; }
+
+# ---------------------------------------------------------------------------
+# Network awareness (all cheap: no dumpsys in the critical path)
+# ---------------------------------------------------------------------------
+
+default_iface() {
+    ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
+}
+
+# wifi | mobile | vpn | ethernet | unknown
+transport_kind() {
+    _tk_dev="$(default_iface)"
+    case "$_tk_dev" in
+        tun*|tap*|ppp*|wg*|utun*|ipsec*) printf '%s\n' vpn; return 0 ;;
+        wlan*|wifi*|swlan*)             printf '%s\n' wifi; return 0 ;;
+        rmnet*|ccmni*|pdp*|wwan*|seth*) printf '%s\n' mobile; return 0 ;;
+        eth*|usb*|rndis*)               printf '%s\n' ethernet; return 0 ;;
+    esac
+    # No default route yet (link coming up) — fall back to what exists.
+    if ip link show up 2>/dev/null | grep -qE ': *(tun|tap|ppp|wg|utun)[0-9]'; then
+        printf '%s\n' vpn
+    elif ip link show up 2>/dev/null | grep -qE ': *(wlan|wifi)[0-9]'; then
+        printf '%s\n' wifi
+    elif grep -qE '^\s*(rmnet|ccmni|pdp|wwan)' /proc/net/dev 2>/dev/null; then
+        printf '%s\n' mobile
+    else
+        printf '%s\n' unknown
+    fi
+}
+
+# A VPN exists as soon as a tunnel interface is up — /proc/net/dev is the
+# cheapest reliable source and it does not require a dumpsys round-trip.
+vpn_active() {
+    grep -qE '^[[:space:]]*(tun|tap|ppp|wg|utun|ipsec)[0-9]+' /proc/net/dev 2>/dev/null && return 0
+    ip link show up 2>/dev/null | grep -qE ': *(tun|tap|ppp|wg|utun|ipsec)[0-9]' && return 0
+    ip route show default 2>/dev/null | grep -qE 'dev (tun|tap|ppp|wg|utun)' && return 0
+    return 1
+}
+
+wifi_ssid() {
+    _ws_ssid="$(cmd wifi status 2>/dev/null | sed -n 's/.*SSID: *"\([^"]*\)".*/\1/p' | head -1)"
+    [ -n "$_ws_ssid" ] || _ws_ssid="$(dumpsys wifi 2>/dev/null | sed -n 's/.*SSID: *"\([^"]*\)".*/\1/p' | head -1)"
+    printf '%s\n' "$_ws_ssid"
+}
+
+# open | secured | unknown   (open covers NONE and OWE / Enhanced Open)
+wifi_security() {
+    _wsec_ssid="$(wifi_ssid)"
+    if [ -z "$_wsec_ssid" ]; then
+        printf '%s\n' unknown
+        return 0
+    fi
+
+    # 1) Explicit user list wins (robust where the ROM does not expose key mgmt).
+    if [ -f "$OPEN_WIFI_SSIDS_FILE" ]; then
+        _wsec_lc_ssid="$(printf '%s' "$_wsec_ssid" | tr '[:upper:]' '[:lower:]')"
+        while IFS= read -r _wsec_line || [ -n "$_wsec_line" ]; do
+            _wsec_line="$(printf '%s' "$_wsec_line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -n "$_wsec_line" ] || continue
+            case "$_wsec_line" in \#*) continue ;; esac
+            _wsec_pat="$(printf '%s' "$_wsec_line" | tr '[:upper:]' '[:lower:]')"
+            case "$_wsec_lc_ssid" in
+                *"$_wsec_pat"*) printf '%s\n' open; return 0 ;;
+            esac
+        done < "$OPEN_WIFI_SSIDS_FILE"
+    fi
+
+    # 2) Ask the supplicant dump about the current network.
+    _wsec_dump="$(dumpsys wifi 2>/dev/null | grep -m1 -A12 "SSID: \"$_wsec_ssid\"" \
+        | grep -iE 'KeyMgmt|allowedKeyManagement|WifiConfiguration' | head -2)"
+    case "$_wsec_dump" in
+        *NONE*|*OWE*|*ENHANCED*|*"[NONE]"*|*allowedKeyManagement:\ 0*)
+            printf '%s\n' open ;;
+        *WPA*|*PSK*|*SAE*|*EAP*|*IEEE8021X*|*WAPI*)
+            printf '%s\n' secured ;;
+        *)
+            printf '%s\n' unknown ;;
+    esac
+}
+
+# Captive portal probe: Android itself asks for this URL and expects a bare 204.
+# 0 = portal likely, 1 = clear, 2 = cannot tell (no network/tool).
+captive_portal_probe() {
+    [ -n "$NET_CURL" ] || return 2
+    _cpa_code="$("$NET_CURL" -sS -m 6 -o /dev/null -w '%{http_code}' -- \
+        "http://connectivitycheck.gstatic.com/generate_204" 2>/dev/null)"
+    case "$_cpa_code" in
+        ''|*[!0-9]*|000) return 2 ;;
+        204) return 1 ;;
+        511) return 0 ;;
+        2*|3*|4*) return 0 ;;
+        *) return 2 ;;
+    esac
+}
+
+# The critical tick runs every few seconds; dumpsys wifi and HTTP probes are far
+# too expensive for that. Both verdicts are cached for CACHE_TTL seconds and
+# keyed by the network fingerprint.
+CACHE_TTL=45
+
+cache_get() {
+    _cg_name="$1"
+    _cg_file="$STATE_DIR/cache-$_cg_name"
+    [ -f "$_cg_file" ] || return 1
+    _cg_line="$(cat "$_cg_file" 2>/dev/null)"
+    _cg_fp="${_cg_line%%|*}"
+    _cg_rest="${_cg_line#*|}"
+    _cg_val="${_cg_rest%%|*}"
+    _cg_ts="${_cg_rest#*|}"
+    case "$_cg_ts" in ''|*[!0-9]*) return 1 ;; esac
+    _cg_now="$(date +%s 2>/dev/null)"
+    case "$_cg_now" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((_cg_now - _cg_ts)) -le "$CACHE_TTL" ] || return 1
+    [ "$_cg_fp" = "$(network_fingerprint)" ] || return 1
+    printf '%s\n' "$_cg_val"
+    return 0
+}
+
+cache_put() {
+    _cp_name="$1"
+    _cp_val="$2"
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    printf '%s|%s|%s\n' "$(network_fingerprint)" "$_cp_val" "$(date +%s 2>/dev/null)" \
+        > "$STATE_DIR/cache-$_cp_name" 2>/dev/null
+    return 0
+}
+
+wifi_security_cached() {
+    _wsc_val="$(cache_get wifi-security)" && { printf '%s\n' "$_wsc_val"; return 0; }
+    _wsc_val="$(wifi_security)"
+    cache_put wifi-security "$_wsc_val"
+    printf '%s\n' "$_wsc_val"
+}
+
+# Portal detection is only interesting when the link is not delivering the
+# internet: while everything works, probing it every tick is pure waste. The
+# gate is only valid for the network the last *real* probe ran on, so joining a
+# new Wi-Fi (or leaving one) always triggers a probe.
+captive_portal_cached() {
+    _cpc_prev_internet="$(grep -m1 '^internet=' "$HEALTH_STATE" 2>/dev/null | sed 's/^internet=//')"
+    _cpc_prev_captive="$(grep -m1 '^captive=' "$HEALTH_STATE" 2>/dev/null | sed 's/^captive=//')"
+    _cpc_probed_fp="$(cat "$PROBED_FP_FILE" 2>/dev/null)"
+    if [ "$_cpc_prev_internet" = "ok" ] && [ "$_cpc_prev_captive" != "1" ] \
+        && [ -n "$_cpc_probed_fp" ] && [ "$_cpc_probed_fp" = "$(network_fingerprint)" ]; then
+        CAPTIVE_FLAG=0
+        return 1
+    fi
+    _cpc_val="$(cache_get captive)" && {
+        [ "$_cpc_val" = "1" ] && { CAPTIVE_FLAG=1; return 0; }
+        CAPTIVE_FLAG=0
+        return 1
+    }
+    captive_portal_probe
+    case "$?" in
+        0) CAPTIVE_FLAG=1; cache_put captive 1; return 0 ;;
+        1) CAPTIVE_FLAG=0; cache_put captive 0; return 1 ;;
+        *) CAPTIVE_FLAG=0; return 1 ;;
+    esac
+}
+
+network_fingerprint() {
+    {
+        ip route show default 2>/dev/null
+        ip -o -4 addr show up 2>/dev/null
+        cat /proc/net/route 2>/dev/null
+    } | tr -s ' ' | cksum 2>/dev/null | cut -d' ' -f1
 }
 
 # ---------------------------------------------------------------------------
-# Probes
+# Process / resolver probes
 # ---------------------------------------------------------------------------
 
-# HTTP(S) probe. Prints "<code> <seconds>"; code 000 means "no answer".
+proc_state() {
+    sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/${1}/status" 2>/dev/null
+}
+
+proc_usable() {
+    _pu_pid="$1"
+    case "$_pu_pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -d "/proc/$_pu_pid" ] || return 1
+    _pu_state="$(proc_state "$_pu_pid")"
+    [ "$_pu_state" = "Z" ] && return 1
+    return 0
+}
+
+# Is any UDP socket bound on the given port? (dnscrypt 'silently killed': the
+# process is alive but no longer serving anything.)
+socket_listens_udp() {
+    _sl_port="$(printf '%04x' "$1" 2>/dev/null)"
+    [ -n "$_sl_port" ] || return 1
+    grep -qiE ":${_sl_port}[[:space:]]" /proc/net/udp /proc/net/udp6 2>/dev/null
+}
+
+# A real DNS query against the local resolver. Proves the answer is OURS
+# (transaction id matches) — not just "some bytes came back".
+# Returns 0 ok, 1 broken, 2 unsupported.
+dns_probe() {
+    command -v nc >/dev/null 2>&1 || return 2
+    command -v od >/dev/null 2>&1 || return 2
+    _dp_hex="$(
+        printf '%b' '\022\064\001\000\000\001\000\000\000\000\000\000\007example\003com\000\000\001\000\001' \
+            | nc -u -w 3 127.0.0.1 "$DNSCRYPT_PORT" 2>/dev/null \
+            | od -An -tx1 -N4 2>/dev/null | tr -d ' \n'
+    )"
+    case "$_dp_hex" in
+        1234*) return 0 ;;
+        '') return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
 http_probe() {
     _hp_url="$1"
     _hp_code="$("$HEALTH_CURL" -sS -m 8 -o /dev/null -w '%{http_code}' -- "$_hp_url" 2>/dev/null)"
-    _hp_time="$("$HEALTH_CURL" -sS -m 1 -o /dev/null -w '%{time_total}' -- "$_hp_url" 2>/dev/null)"
     case "$_hp_code" in
         ''|*[!0-9]*) _hp_code=000 ;;
     esac
-    printf '%s %s\n' "$_hp_code" "${_hp_time:-0}"
+    printf '%s\n' "$_hp_code"
 }
 
 is_reachable_code() {
@@ -105,66 +310,42 @@ is_reachable_code() {
     esac
 }
 
-# UDP:53 probe through the DNSCrypt DNAT (127.0.0.1:DNSCRYPT_PORT).
-# Returns 0 = answered, 1 = no answer, 2 = probe not possible (no nc).
-dns_udp_probe() {
-    command -v nc >/dev/null 2>&1 || return 2
-    # A minimal DNS query for example.com A (ID 0x1234, RD=1).
-    _dup_resp="$(
-        printf '%b' '\022\064\001\000\000\001\000\000\000\000\000\000\007example\003com\000\000\001\000\001' \
-            | nc -u -w 3 127.0.0.1 "$DNSCRYPT_PORT" 2>/dev/null | wc -c | tr -d ' '
-    )"
-    case "${_dup_resp:-0}" in
-        ''|*[!0-9]*) return 2 ;;
-    esac
-    [ "${_dup_resp:-0}" -ge 12 ]
-}
-
-# Network fingerprint: stable for one network, changes when the network changes.
-network_fingerprint() {
-    {
-        ip route show default 2>/dev/null
-        ip -o -4 addr show up 2>/dev/null
-        cat /proc/net/route 2>/dev/null
-    } | tr -s ' ' | cksum 2>/dev/null | cut -d' ' -f1
-}
-
-network_kind() {
-    _nk_routes="$(ip route show default 2>/dev/null; cat /proc/net/route 2>/dev/null)"
-    case "$_nk_routes" in
-        *wlan*|*wifi*) printf '%s\n' wifi; return 0 ;;
-        *rmnet*|*ccmni*|*pdp*|*wwan*) printf '%s\n' mobile; return 0 ;;
-    esac
-    printf '%s\n' unknown
-}
-
-network_interface_name() {
-    ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
+nfqueue_rules_present() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 6 iptables $IPT_LOCK_WAIT -t mangle -S "$CHAIN_ZAPRET_POST" 2>/dev/null | grep -q -- '-j NFQUEUE'
+        return $?
+    fi
+    iptables $IPT_LOCK_WAIT -t mangle -S "$CHAIN_ZAPRET_POST" 2>/dev/null | grep -q -- '-j NFQUEUE'
 }
 
 # ---------------------------------------------------------------------------
-# One health pass. Writes $HEALTH_STATE, prints "healthy" or "unhealthy".
-# Never restarts anything — that is the loop's job.
+# Health pass
 # ---------------------------------------------------------------------------
+
 CHECK_PROCS="fail"
+CHECK_NFQWS="fail"
+CHECK_DNSCRYPT="fail"
 CHECK_DNS="fail"
+CHECK_INTERNET="fail"
 CHECK_TCP_OK=0
 CHECK_TCP_TOTAL=0
 CHECK_UDP="skip"
 CHECK_TG="disabled"
 CHECK_FAILED_HOSTS=""
+CHECK_MODE="full"
+CHECK_STATUS="healthy"
 
-# run_health_check [full|fast]
-#
-#   full — processes + internet baseline + blocked-site TCP probes + UDP.
-#   fast — processes + internet baseline only.
-#
-# Blocked-site probes are five TLS handshakes, which is not something to repeat
-# every couple of minutes on a phone: the loop runs a full pass every
-# `health-deep-every` ticks (default 3) and on every network change, and keeps
-# the last measured TCP result in between.
 run_health_check() {
-    _rhc_mode="${1:-full}"
+    CHECK_MODE="${1:-full}"
+    # Counters are globals so the state writer can see them; reset them per pass
+    # or a long-lived daemon accumulates across checks.
+    CHECK_TCP_OK=0
+    CHECK_TCP_TOTAL=0
+    CHECK_FAILED_HOSTS=""
+    CHECK_UDP="skip"
+    CHECK_DNS="fail"
+    CHECK_INTERNET="fail"
+    CHECK_TG="disabled"
     ensure_targets_file
     mkdir -p "$STATE_DIR" 2>/dev/null
 
@@ -173,31 +354,58 @@ run_health_check() {
     _rhc_prev_tcp_time="$(grep -m1 '^tcp-time=' "$HEALTH_STATE" 2>/dev/null | sed 's/^tcp-time=//')"
 
     HEALTH_CURL="$(resolve_downloader 2>/dev/null)"
-    if [ -z "$HEALTH_CURL" ]; then
-        HEALTH_CURL="$(resolve_wget 2>/dev/null || true)"
+    [ -n "$HEALTH_CURL" ] || HEALTH_CURL="$(resolve_wget 2>/dev/null || true)"
+
+    # --- 1. DPI engine -----------------------------------------------------
+    CHECK_NFQWS="fail"
+    if nfqws_is_running; then
+        _rhc_engine_pid="$(pidfile_get "$NFQWS_PID_FILE" 2>/dev/null)"
+        [ -n "$_rhc_engine_pid" ] || _rhc_engine_pid="$(pgrep -x nfqws 2>/dev/null | head -1)"
+        [ -n "$_rhc_engine_pid" ] || _rhc_engine_pid="$(pgrep -x nfqws2 2>/dev/null | head -1)"
+        if [ -z "$_rhc_engine_pid" ] || proc_usable "$_rhc_engine_pid"; then
+            CHECK_NFQWS="ok"
+        fi
+        # Rules are what actually steer traffic; a live process with no
+        # NFQUEUE rule is a silent failure. Only worth the xtables call on a
+        # deep pass.
+        if [ "$CHECK_NFQWS" = "ok" ] && [ "$CHECK_MODE" = "full" ]; then
+            nfqueue_rules_present || CHECK_NFQWS="degraded"
+        fi
     fi
 
-    # 1. Processes
-    _rhc_nfqws=0
-    nfqws_is_running && _rhc_nfqws=1
-    _rhc_dnscrypt=0
-    dnscrypt_is_running && _rhc_dnscrypt=1
-    if [ "$_rhc_nfqws" = "1" ] && [ "$_rhc_dnscrypt" = "1" ]; then
+    # --- 2. Resolver (dnscrypt-proxy "silent kill" detection) --------------
+    CHECK_DNSCRYPT="fail"
+    if dnscrypt_is_running; then
+        _rhc_dns_pid="$(pidfile_get "$DNSCRYPT_PID_FILE" 2>/dev/null)"
+        [ -n "$_rhc_dns_pid" ] || _rhc_dns_pid="$(pgrep -x dnscrypt-proxy 2>/dev/null | head -1)"
+        if [ -n "$_rhc_dns_pid" ] && proc_usable "$_rhc_dns_pid"; then
+            CHECK_DNSCRYPT="ok"
+            if ! socket_listens_udp "$DNSCRYPT_PORT"; then
+                # Alive but not serving: the classic silent kill.
+                CHECK_DNSCRYPT="silent"
+            fi
+        fi
+    fi
+
+    dns_probe
+    case "$?" in
+        0) CHECK_DNS="ok" ;;
+        2) CHECK_DNS="skip" ;;
+        *) CHECK_DNS="fail"; [ "$CHECK_DNSCRYPT" = "ok" ] && CHECK_DNSCRYPT="silent" ;;
+    esac
+
+    if [ "$CHECK_NFQWS" = "ok" ] && { [ "$CHECK_DNSCRYPT" = "ok" ]; }; then
         CHECK_PROCS="ok"
     else
         CHECK_PROCS="fail"
     fi
 
-    # Telegram bypass proxy (separate long-lived process, optional feature)
+    # --- 3. Telegram bypass proxy (optional) -------------------------------
     if config_enabled "$TELEGRAM_BYPASS_FILE" "0"; then
-        if tg_ws_proxy_running; then
-            CHECK_TG="ok"
-        else
-            CHECK_TG="fail"
-        fi
+        if tg_ws_proxy_running; then CHECK_TG="ok"; else CHECK_TG="fail"; fi
     fi
 
-    # 2/3. Network probes
+    # --- 4. Network probes -------------------------------------------------
     if [ -n "$HEALTH_CURL" ]; then
         while IFS= read -r _rhc_line || [ -n "$_rhc_line" ]; do
             _rhc_line="$(printf '%s' "$_rhc_line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -212,7 +420,7 @@ run_health_check() {
 
             case "$_rhc_type" in
                 url|https)
-                    if [ "$_rhc_type" = "https" ] && [ "$_rhc_mode" != "full" ]; then
+                    if [ "$_rhc_type" = "https" ] && [ "$CHECK_MODE" != "full" ]; then
                         continue
                     fi
                     if [ "$_rhc_type" = "url" ]; then
@@ -220,14 +428,12 @@ run_health_check() {
                     else
                         _rhc_url="https://$_rhc_host"
                     fi
-                    _rhc_probe="$(http_probe "$_rhc_url")"
-                    _rhc_code="${_rhc_probe%% *}"
+                    _rhc_code="$(http_probe "$_rhc_url")"
                     if [ "$_rhc_type" = "url" ]; then
-                        # Baseline: only "internet works at all" matters here.
                         if is_reachable_code "$_rhc_code"; then
-                            CHECK_DNS="ok"
+                            CHECK_INTERNET="ok"
                         else
-                            CHECK_DNS="fail"
+                            CHECK_INTERNET="fail"
                         fi
                     else
                         CHECK_TCP_TOTAL=$((CHECK_TCP_TOTAL + 1))
@@ -239,7 +445,7 @@ run_health_check() {
                     fi
                     ;;
                 udp-dns)
-                    dns_udp_probe
+                    dns_probe
                     case "$?" in
                         0) CHECK_UDP="ok" ;;
                         2) CHECK_UDP="skip" ;;
@@ -249,65 +455,116 @@ run_health_check() {
             esac
         done < "$TARGETS_FILE"
     else
-        # No curl/wget at all: fall back to pure-DNS reachability.
-        if dns_udp_probe; then
-            CHECK_DNS="ok"
-            CHECK_UDP="ok"
-        fi
+        dns_probe
+        case "$?" in
+            0) CHECK_INTERNET="ok"; CHECK_UDP="ok" ;;
+            2) CHECK_UDP="skip" ;;
+            *) CHECK_UDP="fail" ;;
+        esac
     fi
 
-    _rhc_status="healthy"
-    if [ "$_rhc_mode" = "full" ]; then
-        # Bypass is broken when the internet is up but every blocked target fails.
-        if [ "$CHECK_DNS" = "ok" ] && [ "$CHECK_TCP_TOTAL" -gt 0 ] && [ "$CHECK_TCP_OK" -eq 0 ]; then
-            _rhc_status="unhealthy"
-        fi
+    # --- 5. Verdict --------------------------------------------------------
+    CHECK_STATUS="healthy"
+    if [ "$CHECK_MODE" = "full" ]; then
         _rhc_tcp_field="$CHECK_TCP_OK/$CHECK_TCP_TOTAL"
         _rhc_tcp_time="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
         CHECK_FAILED_HOSTS="$(printf '%s' "$CHECK_FAILED_HOSTS" | sed 's/^,//')"
         _rhc_failed_field="${CHECK_FAILED_HOSTS:-none}"
+        # Internet up but every blocked target down -> the bypass is broken.
+        if [ "$CHECK_INTERNET" = "ok" ] && [ "$CHECK_TCP_TOTAL" -gt 0 ] && [ "$CHECK_TCP_OK" -eq 0 ]; then
+            CHECK_STATUS="unhealthy"
+        fi
     else
-        # Fast pass: carry the last measured TCP result forward.
         _rhc_tcp_field="${_rhc_prev_tcp:--}"
         _rhc_tcp_time="${_rhc_prev_tcp_time:--}"
         _rhc_failed_field="${_rhc_prev_failed:-none}"
-        # ...but a *total* loss of internet is still a failure.
-        if [ "$CHECK_DNS" = "fail" ]; then
-            _rhc_status="unhealthy"
-        fi
-    fi
-    # Engine or DNS proxy gone is always a failure.
-    if [ "$CHECK_PROCS" = "fail" ]; then
-        _rhc_status="unhealthy"
     fi
 
+    case "$CHECK_NFQWS" in ok) ;; *) CHECK_STATUS="unhealthy" ;; esac
+    case "$CHECK_DNSCRYPT" in ok) ;; *) CHECK_STATUS="unhealthy" ;; esac
+    case "$CHECK_DNS" in
+        ok) ;;
+        fail)
+            # Resolver dead while the link is otherwise fine is a DNS-side failure.
+            CHECK_STATUS="unhealthy"
+            ;;
+    esac
+
+    HEALTH_RAN=1
+    printf '%s\n' "$(network_fingerprint)" > "$PROBED_FP_FILE" 2>/dev/null
+    write_health_state
+    watchdog_log "check(${CHECK_MODE}): ${CHECK_STATUS} nfqws=${CHECK_NFQWS} dnscrypt=${CHECK_DNSCRYPT} dns=${CHECK_DNS} inet=${CHECK_INTERNET} tcp=${_rhc_tcp_field} udp=${CHECK_UDP} tg=${CHECK_TG} transport=$(transport_kind) vpn=$(vpn_active && echo 1 || echo 0) pause=$(pause_reason)"
+    printf '%s\n' "$CHECK_STATUS"
+    [ "$CHECK_STATUS" = "healthy" ]
+}
+
+# HEALTH_RAN tells write_health_state whether the CHECK_* globals describe a
+# real measurement in this process. While the payload is suspended we still
+# overwrite the file (to publish pause/desired/action), but the measured fields
+# are carried over from the previous pass instead of being clobbered with
+# stale defaults.
+HEALTH_RAN=0
+
+_prev_field() {
+    grep -m1 "^$1=" "$HEALTH_STATE" 2>/dev/null | sed "s/^$1=//"
+}
+
+write_health_state() {
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    if [ "$HEALTH_RAN" != "1" ]; then
+        _pp_mode="$(_prev_field mode)"
+        [ -n "$_pp_mode" ] && CHECK_MODE="$_pp_mode"
+        CHECK_PROCS="$(_prev_field procs)"
+        CHECK_NFQWS="$(_prev_field nfqws)"
+        CHECK_DNSCRYPT="$(_prev_field dnscrypt)"
+        CHECK_DNS="$(_prev_field dns)"
+        CHECK_INTERNET="$(_prev_field internet)"
+        _rhc_tcp_field="$(_prev_field tcp)"
+        _rhc_tcp_time="$(_prev_field tcp-time)"
+        CHECK_UDP="$(_prev_field udp)"
+        _rhc_failed_field="$(_prev_field failed)"
+        CHECK_TG="$(_prev_field tg-proxy)"
+    fi
+    [ -n "${CHECK_STATUS:-}" ] || CHECK_STATUS="$(_prev_field status)"
+    [ -n "${CHECK_PROCS:-}" ] || CHECK_PROCS="unknown"
+    [ -n "${_rhc_tcp_field:-}" ] || _rhc_tcp_field="0/0"
+    [ -n "${_rhc_tcp_time:-}" ] || _rhc_tcp_time="-"
+    [ -n "${_rhc_failed_field:-}" ] || _rhc_failed_field="none"
+    _whs_transport="$(transport_kind)"
     {
         printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
-        printf 'status=%s\n' "$_rhc_status"
-        printf 'procs=%s\n' "$CHECK_PROCS"
-        printf 'internet=%s\n' "$CHECK_DNS"
-        printf 'tcp=%s\n' "$_rhc_tcp_field"
-        printf 'tcp-time=%s\n' "$_rhc_tcp_time"
-        printf 'udp=%s\n' "$CHECK_UDP"
-        printf 'mode=%s\n' "$_rhc_mode"
-        printf 'failed=%s\n' "$_rhc_failed_field"
-        printf 'tg-proxy=%s\n' "$CHECK_TG"
-        printf 'network=%s\n' "$(network_kind)"
-        printf 'iface=%s\n' "$(network_interface_name)"
+        printf 'status=%s\n' "${CHECK_STATUS:-unknown}"
+        printf 'mode=%s\n' "${CHECK_MODE:-full}"
+        printf 'procs=%s\n' "${CHECK_PROCS:-unknown}"
+        printf 'nfqws=%s\n' "${CHECK_NFQWS:-unknown}"
+        printf 'dnscrypt=%s\n' "${CHECK_DNSCRYPT:-unknown}"
+        printf 'dns=%s\n' "${CHECK_DNS:-unknown}"
+        printf 'internet=%s\n' "${CHECK_INTERNET:-unknown}"
+        printf 'tcp=%s\n' "${_rhc_tcp_field:-0/0}"
+        printf 'tcp-time=%s\n' "${_rhc_tcp_time:--}"
+        printf 'udp=%s\n' "${CHECK_UDP:-skip}"
+        printf 'failed=%s\n' "${_rhc_failed_field:-none}"
+        printf 'tg-proxy=%s\n' "${CHECK_TG:-disabled}"
+        printf 'transport=%s\n' "${_whs_transport:-unknown}"
+        printf 'vpn=%s\n' "$(vpn_active && echo 1 || echo 0)"
+        if [ "${_whs_transport:-}" = "wifi" ]; then
+            printf 'wifi=%s\n' "$(wifi_security_cached)"
+        else
+            printf 'wifi=n/a\n'
+        fi
+        printf 'captive=%s\n' "${CAPTIVE_FLAG:-0}"
+        printf 'pause=%s\n' "$(pause_reason)"
+        printf 'pause-since=%s\n' "$(cat "$PAUSE_SINCE_FILE" 2>/dev/null || echo -)"
+        printf 'desired=%s\n' "$(desired_state)"
+        printf 'network=%s\n' "${_whs_transport:-unknown}"
+        printf 'iface=%s\n' "$(default_iface)"
         printf 'fingerprint=%s\n' "$(network_fingerprint)"
         printf 'fails=%s\n' "$(cat "$HEALTH_FAILS_FILE" 2>/dev/null || echo 0)"
         printf 'last-restart=%s\n' "$(_hrc_last_restart)"
-        if [ -f "$STATE_DIR/health-action" ]; then
-            printf 'action=%s\n' "$(cat "$STATE_DIR/health-action" 2>/dev/null)"
-        else
-            printf 'action=none\n'
-        fi
+        printf 'action=%s\n' "$(cat "$STATE_DIR/health-action" 2>/dev/null || echo none)"
         printf 'pid=%s\n' "${WATCHDOG_PID:-0}"
     } > "$HEALTH_STATE.tmp" 2>/dev/null && mv -f "$HEALTH_STATE.tmp" "$HEALTH_STATE" 2>/dev/null
-
-    watchdog_log "check(${_rhc_mode}): status=$_rhc_status procs=$CHECK_PROCS internet=$CHECK_DNS tcp=$_rhc_tcp_field udp=$CHECK_UDP tg=$CHECK_TG net=$(network_kind)${_rhc_failed_field:+ failed=$_rhc_failed_field}"
-    printf '%s\n' "$_rhc_status"
-    [ "$_rhc_status" = "healthy" ]
+    return 0
 }
 
 _hrc_last_restart() {
@@ -324,23 +581,22 @@ set_health_action() {
 
 record_restart() {
     mkdir -p "$STATE_DIR" 2>/dev/null
-    # "<epoch>|<human readable>" — epoch makes the cooldown arithmetic portable
-    # (toybox `date -d` cannot always parse a formatted timestamp back).
     printf '%s|%s\n' "$(date +%s 2>/dev/null)" "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
         > "$HEALTH_LAST_RESTART_FILE" 2>/dev/null
     return 0
 }
 
-restart_allowed() {
+# Recovery may not run more often than once every 20s (half restarts) so a
+# crash loop cannot turn into a fork bomb.
+recovery_allowed() {
     [ "$(config_value "$HEALTH_AUTORESTART_FILE" "1")" = "1" ] || return 1
     _ra_raw="$(cat "$HEALTH_LAST_RESTART_FILE" 2>/dev/null)"
     [ -n "$_ra_raw" ] || return 0
-    # Never restart the payload more than once a minute.
     _ra_then="${_ra_raw%%|*}"
     case "$_ra_then" in ''|*[!0-9]*) return 0 ;; esac
     _ra_now="$(date +%s 2>/dev/null)"
     case "$_ra_now" in ''|*[!0-9]*) return 0 ;; esac
-    [ $((_ra_now - _ra_then)) -ge 60 ]
+    [ $((_ra_now - _ra_then)) -ge 20 ]
 }
 
 trigger_autopilot() {
@@ -353,8 +609,106 @@ trigger_autopilot() {
     return 0
 }
 
-# The Telegram proxy is optional and independent of the DPI payload: it can die
-# on its own (Termux python updated, WebUI closed early) and nobody notices.
+# Recover only what is broken. Faster and far less disruptive than a full
+# stack bounce, which is exactly what a "silently killed dnscrypt" needs.
+recover_payload() {
+    _rp_nfqws="$1"
+    _rp_dnscrypt="$2"
+
+    if [ "$_rp_nfqws" != "ok" ] && [ "$_rp_dnscrypt" = "ok" ]; then
+        set_health_action "restart-zapret"
+        watchdog_log "recovery: DPI engine down/degraded — restarting zapret only"
+        record_restart
+        restart_zapret_half >/dev/null 2>&1
+        return 0
+    fi
+    if [ "$_rp_nfqws" = "ok" ] && [ "$_rp_dnscrypt" != "ok" ]; then
+        set_health_action "restart-dnscrypt"
+        watchdog_log "recovery: resolver down/silent — restarting dnscrypt only"
+        record_restart
+        restart_dnscrypt_half >/dev/null 2>&1
+        return 0
+    fi
+    set_health_action "restart"
+    watchdog_log "recovery: both halves unhealthy — restarting payload"
+    record_restart
+    restart_payload >/dev/null 2>&1
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Suspension
+# ---------------------------------------------------------------------------
+
+# Decide (from the current network) whether the payload must be suspended.
+# Prints: vpn | open-wifi | portal | ""
+pause_target() {
+    if vpn_active && [ "$(config_value "$PAUSE_VPN_FILE" "1")" = "1" ]; then
+        printf '%s\n' vpn
+        return 0
+    fi
+
+    if [ "$(transport_kind)" = "wifi" ]; then
+        if [ "$(config_value "$PAUSE_OPEN_WIFI_FILE" "1")" = "1" ] \
+            && [ "$(wifi_security_cached)" = "open" ]; then
+            printf '%s\n' open-wifi
+            return 0
+        fi
+        if [ "$(config_value "$PAUSE_PORTAL_FILE" "1")" = "1" ]; then
+            NET_CURL="$HEALTH_CURL"
+            [ -n "$NET_CURL" ] || NET_CURL="$(resolve_downloader 2>/dev/null)"
+            if captive_portal_cached; then
+                printf '%s\n' portal
+                return 0
+            fi
+        fi
+    fi
+    CAPTIVE_FLAG=0
+    printf '%s\n' ""
+}
+
+# Apply the suspension state machine. Returns 0 when the payload is (or should
+# stay) suspended.
+apply_suspension() {
+    _as_target="$1"
+    _as_current="$(pause_reason)"
+
+    if [ -n "$_as_target" ]; then
+        if [ "$_as_current" != "$_as_target" ]; then
+            pause_reason_set "$_as_target"
+            watchdog_log "suspending payload: $_as_target (was ${_as_current:-none})"
+        fi
+        # A paused payload must not be running. If something started it (e.g. a
+        # manual start), put it back down — the condition wins over the action.
+        if payload_running; then
+            watchdog_log "payload is running while suspended ($_as_target) — stopping it"
+            stop_payload >/dev/null 2>&1
+        fi
+        return 0
+    fi
+
+    if [ "$_as_current" = "manual" ]; then
+        # A manual pause is an intent, not a condition: only an explicit start
+        # clears it (zapret start -> pause_clear).
+        return 0
+    fi
+
+    if [ -n "$_as_current" ]; then
+        pause_clear
+        watchdog_log "condition cleared ($_as_current) — resuming payload"
+        if [ "$(desired_state)" = "running" ]; then
+            set_health_action "resume"
+            start_payload
+        fi
+        return 1
+    fi
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# Supervisor loop
+# ---------------------------------------------------------------------------
+
 heal_tg_proxy() {
     config_enabled "$TELEGRAM_BYPASS_FILE" "0" || return 0
     tg_ws_proxy_running && return 0
@@ -363,107 +717,241 @@ heal_tg_proxy() {
     return 0
 }
 
-# An optimisation run stops the payload on purpose (the tester restarts it
-# afterwards). Judging health during that window would "self-heal" the test to
-# death, so stand down until it finishes.
 autopilot_owns_stack() {
     pidfile_is_running "$AUTOPILOT_PID_FILE" && return 0
     pgrep -f "$MODPATH/system/bin/zapret test" >/dev/null 2>&1 && return 0
     return 1
 }
 
+# One critical tick: cheap only. Returns 0 if the caller may continue with the
+# health logic, 1 if it must skip (suspended / user-stopped / autopilot).
+critical_tick() {
+    # A start/stop/restart from the UI is in flight: stay out of the way.
+    if busy_active; then
+        return 1
+    fi
+    _ct_target="$(pause_target)"
+    apply_suspension "$_ct_target" && {
+        # suspended: publish why, keep the last measured values
+        CHECK_STATUS="paused"
+        set_health_action "paused"
+        write_health_state
+        return 1
+    }
+
+    if [ "$(desired_state)" = "stopped" ]; then
+        CHECK_STATUS="stopped"
+        set_health_action "stopped"
+        if payload_running; then
+            watchdog_log "user stopped the service but the payload is up — honouring the intent"
+            stop_payload >/dev/null 2>&1
+        fi
+        write_health_state
+        return 1
+    fi
+
+    if autopilot_owns_stack; then
+        set_health_action "autopilot-active"
+        return 1
+    fi
+
+    # Unrequested death of the engine: bring it back at once ("hızla başlama").
+    if ! payload_running; then
+        if recovery_allowed; then
+            watchdog_log "payload is down without a stop request — restarting immediately"
+            set_health_action "auto-start"
+            record_restart
+            start_payload
+        fi
+        write_health_state
+        return 1
+    fi
+    return 0
+}
+
+# Consecutive recoveries that did not restore health. Reset by a healthy pass;
+# at AUTOPILOT_AFTER_RESTARTS the watchdog stops restarting in a loop and hands
+# the stack to autopilot instead (which searches for a working strategy).
+AUTOPILOT_AFTER_RESTARTS=3
+HEALTH_STREAK_FILE="$STATE_DIR/health-restarts"
+
 watchdog_once() {
     _wo_mode="${1:-full}"
     heal_tg_proxy
-    if autopilot_owns_stack; then
-        set_health_action "autopilot-active"
-        watchdog_log "autopilot/test in progress — health verdict deferred"
-        return 0
-    fi
-    _wo_status="$(run_health_check "$_wo_mode")"
-    _wo_fails="$(cat "$HEALTH_FAILS_FILE" 2>/dev/null || echo 0)"
-    case "$_wo_fails" in ''|*[!0-9]*) _wo_fails=0 ;; esac
+    critical_tick || return 0
+    run_health_check "$_wo_mode" >/dev/null
 
-    if [ "$_wo_status" = "healthy" ]; then
-        printf '%s\n' "0" > "$HEALTH_FAILS_FILE" 2>/dev/null
+    _wo_fails="$(num_or "$(cat "$HEALTH_FAILS_FILE" 2>/dev/null)" 0)"
+    _wo_streak="$(num_or "$(cat "$HEALTH_STREAK_FILE" 2>/dev/null)" 0)"
+
+    if [ "$CHECK_STATUS" = "healthy" ]; then
+        printf '0\n' > "$HEALTH_FAILS_FILE" 2>/dev/null
+        printf '0\n' > "$HEALTH_STREAK_FILE" 2>/dev/null
         set_health_action "none"
+        write_health_state
         return 0
     fi
 
     _wo_fails=$((_wo_fails + 1))
     printf '%s\n' "$_wo_fails" > "$HEALTH_FAILS_FILE" 2>/dev/null
+    write_health_state
 
-    if [ "$_wo_fails" -ge "$(fail_threshold)" ]; then
-        if restart_allowed; then
-            watchdog_log "unhealthy x$_wo_fails — restarting payload"
-            set_health_action "restart"
-            record_restart
-            restart_payload >/dev/null 2>&1 || watchdog_log "payload restart failed"
-            printf '%s\n' "0" > "$HEALTH_FAILS_FILE" 2>/dev/null
-        elif [ "$_wo_fails" -ge $(( $(fail_threshold) * 3 )) ]; then
-            trigger_autopilot
-            printf '%s\n' "0" > "$HEALTH_FAILS_FILE" 2>/dev/null
+    if [ "$_wo_fails" -lt "$(fail_threshold)" ]; then
+        return 1
+    fi
+
+    if [ "$CHECK_INTERNET" = "fail" ] && [ "$CHECK_NFQWS" = "ok" ] && [ "$CHECK_DNSCRYPT" = "ok" ]; then
+        # Everything we control is fine; the link itself is down. Restarting
+        # the payload would only churn sockets for nothing.
+        set_health_action "network-down"
+        watchdog_log "internet unreachable but the stack is healthy — not restarting"
+        return 1
+    fi
+
+    if [ "$_wo_streak" -ge "$AUTOPILOT_AFTER_RESTARTS" ]; then
+        printf '0\n' > "$HEALTH_STREAK_FILE" 2>/dev/null
+        printf '0\n' > "$HEALTH_FAILS_FILE" 2>/dev/null
+        trigger_autopilot
+        return 1
+    fi
+
+    if ! recovery_allowed; then
+        watchdog_log "unhealthy but autorestart is disabled — leaving the payload alone"
+        return 1
+    fi
+
+    recover_payload "$CHECK_NFQWS" "$CHECK_DNSCRYPT"
+    printf '0\n' > "$HEALTH_FAILS_FILE" 2>/dev/null
+    printf '%s\n' "$((_wo_streak + 1))" > "$HEALTH_STREAK_FILE" 2>/dev/null
+    return 1
+}
+
+# Transport change (Wi-Fi <-> mobile): re-arm the stack so firewall rules and
+# conntrack match the new path. Debounced through a short settle window so a
+# flapping link does not turn into a restart loop.
+handle_transport_change() {
+    _htc_last="$(cat "$NET_KIND_FILE" 2>/dev/null)"
+    _htc_now="$(transport_kind)"
+    [ -n "$_htc_now" ] || return 0
+    if [ -n "$_htc_last" ] && [ "$_htc_last" != "$_htc_now" ]; then
+        watchdog_log "transport change: $_htc_last -> $_htc_now (settling ${SETTLE_SECONDS}s)"
+        sleep "$SETTLE_SECONDS"
+        _htc_after="$(transport_kind)"
+        if [ "$_htc_after" != "$_htc_now" ]; then
+            watchdog_log "transport changed again during settle ($_htc_after) — waiting for the next tick"
+            printf '%s\n' "$_htc_after" > "$NET_KIND_FILE" 2>/dev/null
+            return 0
         fi
+        printf '%s\n' "$_htc_now" > "$NET_KIND_FILE" 2>/dev/null
+        set_health_action "network-change"
+        # A VPN coming up is handled by suspension, not by a restart.
+        if [ "$_htc_now" != "vpn" ] && [ "$(desired_state)" = "running" ] && [ -z "$(pause_reason)" ]; then
+            watchdog_log "re-arming payload for the new transport ($_htc_now)"
+            restart_payload >/dev/null 2>&1 || true
+        fi
+        watchdog_once full >/dev/null 2>&1 || true
+        return 0
+    fi
+    printf '%s\n' "$_htc_now" > "$NET_KIND_FILE" 2>/dev/null
+    return 0
+}
+
+# Exactly one supervisor may run. The pidfile alone is not enough: two
+# start_module_extras calls (boot does one at t=0 and another after 25s) can
+# both find it missing and spawn a supervisor, and two watchdogs restarting the
+# payload is a restart storm. mkdir(2) is atomic, so it is the lock.
+SINGLETON_LOCK=""
+acquire_singleton() {
+    _as_lock="$STATE_DIR/watchdog.lock"
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    if mkdir "$_as_lock" 2>/dev/null; then
+        printf '%s\n' "$$" > "$_as_lock/pid" 2>/dev/null
+        SINGLETON_LOCK="$_as_lock"
+        return 0
+    fi
+    _as_old="$(cat "$_as_lock/pid" 2>/dev/null)"
+    case "$_as_old" in
+        ''|*[!0-9]*) : ;;
+        *)
+            if [ "$_as_old" != "$$" ] && kill -0 "$_as_old" 2>/dev/null; then
+                watchdog_log "another watchdog is already running (pid $_as_old) — exiting"
+                return 1
+            fi
+            ;;
+    esac
+    # Stale lock (previous run died hard).
+    rm -rf "$_as_lock" 2>/dev/null
+    if mkdir "$_as_lock" 2>/dev/null; then
+        printf '%s\n' "$$" > "$_as_lock/pid" 2>/dev/null
+        SINGLETON_LOCK="$_as_lock"
+        return 0
     fi
     return 1
+}
+
+release_singleton() {
+    [ -n "$SINGLETON_LOCK" ] && rm -rf "$SINGLETON_LOCK" 2>/dev/null
+    return 0
 }
 
 watchdog_run() {
     ensure_layout 2>/dev/null || true
     ensure_default_config 2>/dev/null || true
 
+    acquire_singleton || exit 0
+
     printf '%s\n' "$$" > "$WATCHDOG_PID_FILE" 2>/dev/null
     WATCHDOG_PID=$$
-    trap 'remove_pidfile "$WATCHDOG_PID_FILE"; exit 0' INT TERM
+    trap 'remove_pidfile "$WATCHDOG_PID_FILE"; release_singleton; exit 0' INT TERM
 
     watchdog_log "watchdog started (pid $$)"
     set_health_action "starting"
 
-    # Give the payload time to come up before the first verdict.
-    sleep 20
+    # Let the payload come up before the first verdict.
+    sleep 15
     wait_for_internet 2>/dev/null || true
 
     printf '%s\n' "$(network_fingerprint)" > "$NET_FP_FILE" 2>/dev/null
+    printf '%s\n' "$(transport_kind)" > "$NET_KIND_FILE" 2>/dev/null
     watchdog_once full >/dev/null 2>&1 || true
 
     _wr_tick=0
+    _wr_last_check=0
+    _wr_pass=0
+
     while :; do
-        _wr_interval="$(health_interval)"
-        sleep "$_wr_interval"
+        sleep "$CRITICAL_POLL"
         _wr_tick=$((_wr_tick + 1))
-        _wr_deep_every="$(config_value "$CONFIG_DIR/health-deep-every" "3")"
-        case "$_wr_deep_every" in ''|*[!0-9]*) _wr_deep_every=3 ;; esac
-        [ "$_wr_deep_every" -ge 1 ] || _wr_deep_every=1
-        if [ $((_wr_tick % _wr_deep_every)) -eq 0 ]; then
-            _wr_mode="full"
-        else
-            _wr_mode="fast"
+
+        heal_tg_proxy
+
+        # 1. Network change reaction (also handles VPN transitions).
+        handle_transport_change
+
+        # 2. Cheap suspension / liveness tick.
+        if ! critical_tick; then
+            _wr_last_check=0
+            continue
         fi
 
-        # Network changed under us? Re-arm after the link settles.
-        if [ "$(config_value "$NETWORK_WATCH_FILE" "1")" = "1" ]; then
-            _wr_fp="$(network_fingerprint)"
-            _wr_prev="$(cat "$NET_FP_FILE" 2>/dev/null)"
-            if [ -n "$_wr_fp" ] && [ "$_wr_fp" != "$_wr_prev" ]; then
-                watchdog_log "network change detected ($_wr_prev -> $_wr_fp), waiting ${SETTLE_SECONDS}s"
-                set_health_action "network-change"
-                printf '%s\n' "$_wr_fp" > "$NET_FP_FILE" 2>/dev/null
-                sleep "$SETTLE_SECONDS"
-                wait_for_internet 2>/dev/null || true
-                if ! watchdog_once full >/dev/null 2>&1; then
-                    if restart_allowed; then
-                        watchdog_log "bypass did not recover after network change — restarting payload"
-                        set_health_action "restart"
-                        record_restart
-                        restart_payload >/dev/null 2>&1 || true
-                        printf '%s\n' "0" > "$HEALTH_FAILS_FILE" 2>/dev/null
-                    fi
-                fi
-                continue
+        # 3. Health pass on schedule: full every `health-deep-every` passes,
+        #    fast in between.
+        _wr_interval="$(health_interval)"
+        _wr_ticks_between=$(( _wr_interval / CRITICAL_POLL ))
+        [ "$_wr_ticks_between" -ge 1 ] || _wr_ticks_between=1
+        if [ "$_wr_last_check" -eq 0 ] || [ $(( _wr_tick - _wr_last_check )) -ge "$_wr_ticks_between" ]; then
+            _wr_deep_every="$(config_value "$CONFIG_DIR/health-deep-every" "3")"
+            case "$_wr_deep_every" in ''|*[!0-9]*) _wr_deep_every=3 ;; esac
+            [ "$_wr_deep_every" -ge 1 ] || _wr_deep_every=1
+            _wr_pass=$(( _wr_pass + 1 ))
+            if [ $(( _wr_pass % _wr_deep_every )) -eq 1 ]; then
+                _wr_mode="full"
+            else
+                _wr_mode="fast"
             fi
+            watchdog_once "$_wr_mode" >/dev/null 2>&1 || true
+            _wr_last_check="$_wr_tick"
         fi
-
-        watchdog_once "$_wr_mode" >/dev/null 2>&1 || true
     done
 }
 
@@ -498,20 +986,27 @@ case "$1" in
         watchdog_run
         ;;
     once|check)
+        # Full tick: honours suspension and the user's intent, then probes.
         ensure_default_config 2>/dev/null || true
-        run_health_check
+        watchdog_once "${2:-full}"
         ;;
     status)
         watchdog_status
         ;;
+    state)
+        # Machine-readable one-liner for scripts: "<desired> <pause> <status>"
+        printf '%s %s %s\n' "$(desired_state)" "$(pause_reason)" \
+            "$(grep -m1 '^status=' "$HEALTH_STATE" 2>/dev/null | sed 's/^status=//')"
+        ;;
     stop)
         terminate_pidfile_gracefully "$WATCHDOG_PID_FILE"
+        rm -rf "$STATE_DIR/watchdog.lock" 2>/dev/null || true
         pkill -TERM -f "$MODPATH/core/watchdog.sh" >/dev/null 2>&1 || true
         set_health_action "stopped"
         echo "- Watchdog stopped"
         ;;
     *)
-        echo "usage: watchdog.sh [run|once|status|stop]"
+        echo "usage: watchdog.sh [run|once|status|state|stop]"
         exit 1
         ;;
 esac

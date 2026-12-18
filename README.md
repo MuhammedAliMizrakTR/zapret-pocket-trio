@@ -25,7 +25,19 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
-## What's new in v75
+## What's new in v76
+
+| Area | What it does |
+| --- | --- |
+| **Network-aware suspension** | While a VPN/tunnel is up, on an open (NONE/OWE) Wi-Fi — or one of the names in `config/open-wifi-ssids` (default `ibbwifi`) — or behind a captive portal, zapret *and* dnscrypt are torn down (firewall included) so the network and the login page work. The instant the condition clears, the payload is back — usually in under 5 seconds. The WebUI shows one toast and a neutral *Paused* pill; a suspension is never reported as a fault. |
+| **Intent vs. condition** | `config/desired-state` records what the user wants (`running`/`stopped`), `config/pause` records why the payload is deliberately down (`vpn`/`open-wifi`/`portal`). A crash is still recovered instantly, an intentional stop is never undone — and it now survives a reboot. |
+| **Faster supervision** | A 5-second critical tick (liveness, VPN/Wi-Fi/portal, transport change) is separated from the 90-second health pass. An unrequested death is restarted immediately; only real failures go through the threshold path. Recovery is surgical: only the broken half (engine *or* resolver) is restarted. "Silent kills" of `dnscrypt-proxy` (no UDP socket on 5253, or a DNS answer that is not ours) are detected. |
+| **Live install** | Installing or updating no longer needs a soft reboot: a short-lived waiter takes over as soon as the new files land — old runtime stopped, stale state dropped, new version started, `config/` preserved. |
+
+Every v75 feature (zapret2 default, battery/SGKILL guard, self-healing watchdog,
+strategy autopilot, tr/ru/en WebUI) is still there.
+
+## What was new in v75
 
 | Area | What it does |
 | --- | --- |
@@ -53,10 +65,22 @@ su -c 'sh /data/adb/modules/zapret/system/bin/zapret health'
 su -c 'sh /data/adb/modules/zapret/system/bin/zapret guard status'
 su -c 'sh /data/adb/modules/zapret/system/bin/zapret autopilot quick'
 su -c 'sh /data/adb/modules/zapret/system/bin/zapret engine legacy'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret watchdog state'
 ```
 
 Reachability targets are plain text in `config/targets.txt`
 (`type|host|label`, `#` comments) and are preserved across module updates.
+
+Suspension rules can be tuned without the WebUI (`zapret setup <key> 0|1`):
+
+```sh
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup pause-vpn 0'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup pause-open-wifi 1'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup pause-captive-portal 1'
+```
+
+`config/open-wifi-ssids` lists the SSID fragments that count as open
+(case-insensitive substring, one per line, `#` comments).
 
 ## Roadmap
 
@@ -64,6 +88,7 @@ Reachability targets are plain text in `config/targets.txt`
   instead of iptables/NFQUEUE); it is deliberately scheduled *after* the rooted
   path is stable.
 - Per-network strategy memory (remember the winning strategy per SSID/carrier).
+- Per-SSID suspension overrides on top of `config/open-wifi-ssids`.
 
 ## License
 This project is licensed. See the [LICENSE](LICENSE) file for details.

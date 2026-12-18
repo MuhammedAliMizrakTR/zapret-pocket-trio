@@ -1,5 +1,62 @@
 # Changelog
 
+## v76 — ağ farkındalığı ve canlı kurulum
+
+**Suspension (VPN / açık Wi-Fi / giriş portalı)**
+- Zapret now gets out of the way of the network instead of fighting it: while a
+  VPN/tunnel is up, on an open (NONE/OWE) Wi-Fi — including the name list in
+  `config/open-wifi-ssids` (default `ibbwifi`) — or behind a captive portal, the
+  payload is torn down (zapret + dnscrypt + firewall) and the login/portal page
+  works again.
+- The moment the condition clears the payload comes back on its own, in the same
+  tick — typically under 5 seconds, no restart needed.
+- The WebUI says what happened with a single toast ("VPN algılandı → zapret
+  durduruldu" / "Açık Wi-Fi algılandı → …" / "Giriş portalı algılandı → …") and
+  a neutral *Paused* pill; suspension never looks like a fault. New toggles in
+  Settings switch each rule off.
+- A VPN is detected from `/proc/net/dev` + `ip link`, the Wi-Fi security class
+  from `cmd wifi status`/`dumpsys wifi`, and a portal from the same
+  `generate_204` endpoint Android itself probes. Both slow verdicts are cached
+  per network fingerprint, so the 5s tick stays free of `dumpsys` calls.
+
+**Intent vs. condition**
+- New `config/desired-state` (`running|stopped`) records what the *user* wants;
+  `config/pause` (`vpn|open-wifi|portal|manual`) records why the payload is
+  deliberately down right now. `zapret start/stop` only writes the former, so a
+  crash is still recovered instantly while an intentional stop is never undone
+  (and now survives a reboot).
+- A start/stop/restart from the UI writes a 120s `busy` marker, so the watchdog
+  cannot race the operation it just triggered.
+
+**Faster, quieter supervision (`core/watchdog.sh`)**
+- Split into a cheap 5s critical tick (liveness, network/VPN, transport change)
+  and the health pass on `health-interval` (90s), which alternates deep TLS
+  passes with fast ones (`health-deep-every`).
+- An unrequested death is restarted immediately instead of after N failures;
+  only failures heal through the threshold path.
+- Recovery is surgical: only the DPI engine or only the resolver is restarted
+  when that half is the broken one, with the full-stack bounce kept as fallback.
+- "Silent kill" detection: `dnscrypt-proxy` alive but no UDP socket on 5253, or
+  a DNS answer whose transaction id is not ours, now counts as a failure.
+- `nfqws` alive with no NFQUEUE rule in the chain is reported as `degraded`.
+- Autopilot handover now counts *failed recoveries* (`state/health-restarts`)
+  instead of a raw failure counter, so it fires when restarting really stops
+  helping — not on a flaky link.
+
+**Install / update**
+- `customize.sh` schedules a live takeover: as soon as the new files land in
+  `/data/adb/modules/zapret`, the old runtime is stopped, stale pids/state are
+  dropped and the new version is started — no soft reboot required. `config/`
+  (strategy, lists, options) is preserved as before.
+- `service.sh` honours `desired-state` at boot (a stopped module stays stopped),
+  clears stale suspension reasons, and seeds any config key a new version added.
+
+**CLI**
+- `zapret install [--live]` — take over a freshly installed module.
+- `zapret watchdog state` — `<desired> <pause> <health>` one-liner.
+- `zapret info` gained `desired`, `pause`, `pause-since`.
+- `zapret setup pause-vpn|pause-open-wifi|pause-captive-portal [1|0]`.
+
 ## v75 — bazı stabil bir taban
 
 **Engine**

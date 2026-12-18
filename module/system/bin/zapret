@@ -506,6 +506,9 @@ command_info() {
     echo "  setup health-monitor [1|0]         - Enable/disable the health watchdog"
     echo "  setup network-watch [1|0]          - React to network changes"
     echo "  setup auto-optimize [1|0]          - Auto-run the strategy autopilot on failure"
+    echo "  setup pause-vpn [1|0]              - Suspend zapret while a VPN/tunnel is up"
+    echo "  setup pause-open-wifi [1|0]        - Suspend zapret on open (NONE/OWE) Wi-Fi"
+    echo "  setup pause-captive-portal [1|0]   - Suspend zapret behind a captive portal"
     echo "  setup advanced-ui [1|0]            - Show legacy engine options in the WebUI"
     echo "  setup language [auto|tr|ru|en]     - WebUI language"
     echo "  setup ipset-filter [none|loaded|any] - Set ipset-all mode"
@@ -523,6 +526,8 @@ command_info() {
     echo "  guard [status|on|off|apply|detect] - Battery/SGKILL guard for the root manager"
     echo "                                       and the engine processes"
     echo "  watchdog [status|on|off|check]     - Health supervision + network watching"
+    echo "  watchdog state                     - \"<desired> <pause> <health>\" one-liner"
+    echo "  install [--live]                   - Take over a freshly installed module (no reboot)"
     echo "  autopilot [start|quick|status|stop] - Find and apply the best strategy"
     echo "  health                             - Run one health pass and print it"
     echo "  telegram-bypass [on|off]           - Enable/disable Telegram bypass (tg-ws-proxy)"
@@ -706,10 +711,24 @@ zapret_core_running() {
     return 0
 }
 
+# Wrap a start/stop/restart so the watchdog knows the change is intentional and
+# does not race us (it would otherwise see "payload down" and jump in).
+service_call() {
+    busy_mark
+    "$@"
+    _sc_rc=$?
+    busy_clear
+    return "$_sc_rc"
+}
+
 start_service() {
     ensure_layout
     ensure_default_config
     ensure_runtime_files
+    # An explicit start is the user's intent: record it and drop any suspension
+    # reason (a VPN that is still up will re-arm it on the next watchdog tick).
+    set_desired_state running
+    pause_clear
     # Don't apply firewall rules / start nfqws before the network is actually up
     # (boot race) — rules applied too early are silently lost. Returns fast when
     # connectivity is already present (manual start/restart), caps at ~2 min at boot.
@@ -807,6 +826,10 @@ start_service() {
 }
 
 stop_service() {
+    # The user wants it off. Recording the intent is what keeps the watchdog
+    # from "recovering" the payload we just stopped on purpose.
+    set_desired_state stopped
+    pause_clear
     stop_module_service
     echo "- Service stopped"
 }
@@ -888,6 +911,15 @@ setup_command() {
             ;;
         auto-optimize)
             set_boolean_file "auto-optimize" "$AUTO_OPTIMIZE_FILE" "$value" || return 1
+            ;;
+        pause-vpn)
+            set_boolean_file "pause-vpn" "$CONFIG_DIR/pause-vpn" "$value" || return 1
+            ;;
+        pause-open-wifi)
+            set_boolean_file "pause-open-wifi" "$CONFIG_DIR/pause-open-wifi" "$value" || return 1
+            ;;
+        pause-captive-portal)
+            set_boolean_file "pause-captive-portal" "$CONFIG_DIR/pause-captive-portal" "$value" || return 1
             ;;
         advanced-ui)
             set_boolean_file "advanced-ui" "$CONFIG_DIR/advanced-ui" "$value" || return 1
@@ -1872,6 +1904,10 @@ watchdog_command() {
         now|once|check)
             core_command watchdog.sh once
             ;;
+        state)
+            # "<desired> <pause> <health>" — one line, for scripts/widgets.
+            sh "$CORE_DIR/watchdog.sh" state
+            ;;
         stop)
             sh "$CORE_DIR/watchdog.sh" stop
             ;;
@@ -1924,7 +1960,11 @@ health_command() {
         return 1
     fi
     _hc_status="$(grep -m1 '^status=' "$HEALTH_STATE" 2>/dev/null | sed 's/^status=//')"
-    [ "$_hc_status" = "healthy" ]
+    # Nothing is broken when the payload is deliberately down.
+    case "$_hc_status" in
+        healthy|paused|stopped) return 0 ;;
+    esac
+    return 1
 }
 
 language_command() {
@@ -1951,6 +1991,98 @@ version_command() {
 }
 
 # info: one machine-readable block for scripts and the WebUI.
+# ---------------------------------------------------------------------------
+# Live install hand-off (v76)
+#
+# The installer replaces /data/adb/modules/zapret while the OLD code is still
+# running from those very paths: after the swap every running process points at
+# files that no longer exist, and nothing restarts it until the next reboot.
+# customize.sh cannot fix that itself (it runs from modules_update, and that
+# directory is renamed only after it exits), so it schedules
+# `zapret install --live` and this command performs the takeover:
+#
+#   stop the old runtime -> drop stale state/pids -> start the new code
+#
+# Everything happens without a reboot and config/ is never touched.
+# ---------------------------------------------------------------------------
+install_command() {
+    _ic_mode="${1:---live}"
+    case "$_ic_mode" in
+        --live|live) _ic_live=1 ;;
+        *)           _ic_live=0 ;;
+    esac
+    # Do the work detached: the caller is the installer's short-lived waiter and
+    # must not be blocked by a 2-minute start.
+    spawn_detached "sh '$MODPATH/system/bin/zapret' install-run $_ic_live"
+    echo "- Live takeover scheduled"
+    return 0
+}
+
+install_run() {
+    _ir_live="${1:-1}"
+    ensure_layout
+    ensure_default_config
+    busy_mark
+
+    echo "- Stopping the previous runtime"
+    stop_module_service >/dev/null 2>&1 || true
+    stop_tg_ws_proxy >/dev/null 2>&1 || true
+    # Belt and braces: anything still running from the replaced paths is stale
+    # by definition (different code, same filename).
+    pkill -TERM -f "$MODPATH/core/watchdog.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/core/guard.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/core/autopilot.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/zapret/zapret.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/dnscrypt/dnscrypt.sh" >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$MODPATH/core/watchdog.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/core/guard.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/zapret/zapret.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/dnscrypt/dnscrypt.sh" >/dev/null 2>&1 || true
+
+    for _ir_pf in "$ZAPRET_PID_FILE" "$NFQWS_PID_FILE" "$DNSCRYPT_SUP_PID_FILE" \
+                  "$DNSCRYPT_PID_FILE" "$GUARD_PID_FILE" "$WATCHDOG_PID_FILE" \
+                  "$AUTOPILOT_PID_FILE" "$TG_WS_PROXY_PID_FILE"; do
+        remove_pidfile "$_ir_pf"
+    done
+    rm -f "$RUN_DIR/busy" 2>/dev/null || true
+
+    # Leftovers of the update mechanism and of older layouts. Nothing here is
+    # user data (config/, list/user files and dnscrypt/*-user.txt are kept).
+    rm -rf /data/adb/modules_update/zapret 2>/dev/null || true
+    cleanup_deprecated_layout >/dev/null 2>&1 || true
+    if [ -d "$CORE_DIR" ]; then
+        chmod 0755 "$CORE_DIR" 2>/dev/null || true
+        for _ir_f in "$CORE_DIR"/*.sh; do
+            [ -f "$_ir_f" ] && chmod 0755 "$_ir_f" 2>/dev/null
+        done
+    fi
+    chmod 0755 "$MODPATH/system/bin/zapret" 2>/dev/null || true
+    [ -f "$MODPATH/core/guard.sh" ] && sh "$MODPATH/core/guard.sh" apply >/dev/null 2>&1 || true
+
+    if [ "$_ir_live" != "1" ]; then
+        busy_clear
+        echo "- Runtime reset (not started)"
+        return 0
+    fi
+    if [ "$(desired_state)" = "stopped" ]; then
+        busy_clear
+        echo "- Module was stopped by the user — leaving it stopped"
+        return 0
+    fi
+    if [ -n "$(pause_reason)" ]; then
+        echo "- Suspended ($(pause_reason)) — supervisors take over"
+        start_module_extras >/dev/null 2>&1 || true
+        busy_clear
+        return 0
+    fi
+
+    echo "- Starting the new version"
+    start_service
+    busy_clear
+    return 0
+}
+
 info_command() {
     _i_nfqws=0; nfqws_is_running && _i_nfqws=1
     _i_dnscrypt=0; dnscrypt_is_running && _i_dnscrypt=1
@@ -1968,15 +2100,18 @@ info_command() {
     printf 'language=%s\n' "$(effective_language)"
     printf 'root-manager=%s\n' "$(cat "$ROOT_MANAGER_FILE" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
     printf 'health=%s\n' "$(grep -m1 '^status=' "$HEALTH_STATE" 2>/dev/null | sed 's/^status=//')"
+    printf 'desired=%s\n' "$(desired_state)"
+    printf 'pause=%s\n' "$(pause_reason)"
+    printf 'pause-since=%s\n' "$(cat "$PAUSE_SINCE_FILE" 2>/dev/null | head -1)"
 }
 
 [ "$CLI_DEBUG" = "1" ] && set -x
 
 case "$1" in
     ""|help|-help|--help|h|--h|-h) command_info ;;
-    start) start_service ;;
-    stop) stop_service ;;
-    restart) restart_service ;;
+    start) service_call start_service ;;
+    stop) service_call stop_service ;;
+    restart) service_call restart_service ;;
     status) status_service ;;
     running) module_stack_is_running ;;
     info) info_command ;;
@@ -1998,6 +2133,8 @@ case "$1" in
     watchdog) shift; watchdog_command "$@" ;;
     autopilot) shift; autopilot_command "$@" ;;
     health) health_command ;;
+    install) shift; install_command "$@" ;;
+    install-run) shift; install_run "$@" ;;
     lang|language) shift; language_command "$@" ;;
     *) command_info ;;
 esac

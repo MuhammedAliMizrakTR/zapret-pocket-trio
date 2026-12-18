@@ -6,6 +6,28 @@ MODPATH="/data/adb/modules/zapret"
 # Wait for boot to complete before doing anything
 wait_for_boot_complete
 
+# v76: seed anything a fresh/updated install may be missing (new config keys
+# must exist before the CLI reads them) and drop transient markers a previous
+# session may have left behind.
+ensure_default_config >/dev/null 2>&1 || true
+busy_clear
+# A suspension reason describes the network at shutdown time; it says nothing
+# about the network we just booted into, so it must not survive a reboot. The
+# watchdog re-evaluates it within seconds.
+pause_clear
+# Same for the published health: it describes the session that ended with the
+# shutdown. Better an empty card for ~20s than a stale "paused/unhealthy".
+rm -f "$HEALTH_STATE" 2>/dev/null || true
+# A hard shutdown can leave these behind; both block a clean first tick.
+rm -rf "$STATE_DIR/watchdog.lock" 2>/dev/null || true
+
+# The user may have turned the module off before shutting down. Respecting
+# config/desired-state is what makes "stopped" survive a reboot instead of
+# silently coming back on every boot.
+if [ "$(desired_state)" = "stopped" ]; then
+    exit 0
+fi
+
 # Kernel tweaks that improve DPI bypass reliability (write via /proc/sys so they
 # work even where the sysctl binary is absent — e.g. toybox-only environments).
 # tcp_timestamps MUST be 1: the upstream Flowseal strategies fool the DPI via the TCP

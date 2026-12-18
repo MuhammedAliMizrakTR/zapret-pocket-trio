@@ -183,4 +183,47 @@ if [ -f "$MODPATH/common.sh" ]; then
   ui_print "- default engine: zapret$_def_engine ($_def_strategy)"
 fi
 
+# ---------------------------------------------------------------------------
+# v76: live takeover (no reboot needed after install/update)
+#
+# This script runs from the staging directory (modules_update), which is renamed
+# into place only AFTER the installer exits — so the new code cannot be started
+# from here. Worse, the previous version is still running from
+# /data/adb/modules/zapret at this moment, with the exact paths we just
+# overwrote.
+#
+# A small waiter therefore fires as soon as the new module.prop appears and asks
+# the freshly installed CLI to take over: stop the old runtime, drop stale
+# pids/state, start the new one. config/ is never touched, so the user keeps the
+# strategy, lists and options, and `service.sh` starts the same stack again on
+# the next boot.
+# ---------------------------------------------------------------------------
+schedule_live_takeover() {
+  _slt_code="$(grep -m1 '^versionCode=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)"
+  case "$_slt_code" in ''|*[!0-9]*) return 0 ;; esac
+  _slt_script="/data/local/tmp/zpt-live-takeover.sh"
+
+  {
+    echo '#!/system/bin/sh'
+    echo "TARGET='$_slt_code'"
+    echo 'i=0'
+    echo 'while [ "$i" -lt 120 ]; do'
+    echo "  v=\"\$(grep -m1 '^versionCode=' /data/adb/modules/zapret/module.prop 2>/dev/null | cut -d= -f2)\""
+    echo '  [ "$v" = "$TARGET" ] && break'
+    echo '  sleep 2'
+    echo '  i=$((i+1))'
+    echo 'done'
+    echo '[ "$v" = "$TARGET" ] || exit 1'
+    echo 'exec sh /data/adb/modules/zapret/system/bin/zapret install --live'
+  } > "$_slt_script" 2>/dev/null
+
+  if [ -s "$_slt_script" ]; then
+    chmod 0755 "$_slt_script" 2>/dev/null || true
+    spawn_detached "sh '$_slt_script'"
+    ui_print "- live takeover scheduled (no reboot needed)"
+  fi
+  return 0
+}
+schedule_live_takeover
+
 ui_print "* zapret-pocket-trio | webui by Muhammed Ali *"
