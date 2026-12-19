@@ -89,6 +89,33 @@ import_updated_lists() {
 }
 import_updated_lists
 
+# The release pipeline compiles the Android binaries in CI and keeps them out of
+# Git, so a source-only zip (or a hand-made one) carries no nfqws / nfqws2 /
+# dnscrypt-proxy / curl / APK. Flashing such a zip over an existing install is
+# still a valid upgrade: the binaries of the installed module are the same ones
+# and can be adopted. Without this, every binary-less zip dies with "Missing
+# zapret binary".
+carry_over_binaries() {
+  [ -d "$FINALMODPATH" ] || return 0
+  _cob_try() {
+    _cob_dst="$1"
+    _cob_src="$2"
+    _cob_label="$3"
+    [ -f "$_cob_dst" ] && return 0
+    [ -f "$_cob_src" ] || return 0
+    mkdir -p "$(dirname "$_cob_dst")" 2>/dev/null || true
+    cp -f "$_cob_src" "$_cob_dst" 2>/dev/null || return 0
+    chmod 0755 "$_cob_dst" 2>/dev/null || true
+    ui_print "- $_cob_label adopted from the installed module"
+  }
+  _cob_try "$ZAPRET_DIR/$BINARY" "$FINALMODPATH/zapret/nfqws" "nfqws"
+  _cob_try "$ZAPRET_DIR/$BINARY_NFQWS2" "$FINALMODPATH/zapret/nfqws2" "nfqws2"
+  _cob_try "$DNSCRYPT_DIR/$BINARY2" "$FINALMODPATH/dnscrypt/dnscrypt-proxy" "dnscrypt-proxy"
+  _cob_try "$MODPATH/$BINARY3" "$FINALMODPATH/curl" "curl"
+  _cob_try "$APKMODPATH" "$FINALMODPATH/system/app/VpnHotspot.apk" "VpnHotspot.apk"
+}
+carry_over_binaries
+
 if pm list packages | grep -q "$PACKAGENAME"; then
   ui_print "- VpnHotspot is already installed"
   rm -rf "$(dirname "$APKPATH")"
@@ -128,9 +155,9 @@ sanitize_scripts() {
 sanitize_scripts
 
 prepare_binaries() {
-  [ -f "$ZAPRET_DIR/$BINARY" ] || abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY"
-  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || abort "! Missing dnscrypt binary: $DNSCRYPT_DIR/$BINARY2"
-  [ -f "$MODPATH/$BINARY3" ] || abort "! Missing curl binary: $MODPATH/$BINARY3"
+  [ -f "$ZAPRET_DIR/$BINARY" ] || abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY (flash a CI-built zip, or flash over an existing install)"
+  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || abort "! Missing dnscrypt binary: $DNSCRYPT_DIR/$BINARY2 (flash a CI-built zip, or flash over an existing install)"
+  [ -f "$MODPATH/$BINARY3" ] || abort "! Missing curl binary: $MODPATH/$BINARY3 (flash a CI-built zip, or flash over an existing install)"
   mv "$ZAPRET_DIR/$BINARY" "$ZAPRET_DIR/nfqws"
   mv "$DNSCRYPT_DIR/$BINARY2" "$DNSCRYPT_DIR/dnscrypt-proxy"
   mv "$MODPATH/$BINARY3" "$MODPATH/curl"
