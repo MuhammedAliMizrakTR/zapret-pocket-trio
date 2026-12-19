@@ -1,0 +1,26 @@
+# zapret Pocket Trio — reachability targets (v75)
+#
+# Format:  <type>|<host or URL>|<label>
+#
+# type=https  → TCP/TLS probe against https://<host> (SNI-based blocking resets
+#               the connection and curl reports 000, which is exactly the signal
+#               we care about).
+# type=url    → full URL probe (used for the "is the internet itself working"
+#               baseline, independent of any block).
+# type=udp-dns→ UDP:53 probe through the DNSCrypt redirect (checks the UDP path).
+#
+# The list is deliberately short: it runs on every network change and on every
+# health tick, so it must finish in a few seconds even on a slow mobile link.
+#
+# Hosts below are the ones most commonly blocked / throttled in Türkiye. They
+# are only probed locally, from the user's own device, to decide whether the
+# bypass engine is still doing its job. Adjust freely — this file is user data
+# and is preserved across module updates.
+
+url|http://connectivitycheck.gstatic.com/generate_204|internet-baseline
+https|discord.com|Discord
+https|www.instagram.com|Instagram
+https|x.com|X (Twitter)
+https|tr.wikipedia.org|Wikipedia
+https|www.roblox.com|Roblox
+udp-dns|127.0.0.1|DNSCrypt-UDP

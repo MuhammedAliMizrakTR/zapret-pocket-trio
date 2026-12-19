@@ -393,7 +393,15 @@ jobs:
           BUILD_TIME=$(TZ='Europe/Moscow' date '+%d-%m-%y %H:%M:%S')
 
           RELEASE_COUNT="$(gh api "repos/${REPO}/releases" --paginate --jq 'length' | awk '{s+=$1} END {print s+0}')"
+          # module.prop is the source of truth when it is AHEAD of the release
+          # counter: a fork (or a repo whose releases were cleaned up) would
+          # otherwise publish v1 for a v77 tree. Falls back to the counter so the
+          # original auto-increment flow keeps working when the prop is behind.
+          PROP_CODE="$(grep -m1 '^versionCode=' module/module.prop | cut -d= -f2 | tr -dc '0-9')"
           VERSION_CODE=$((RELEASE_COUNT + 1))
+          if [ -n "$PROP_CODE" ] && [ "$PROP_CODE" -gt "$RELEASE_COUNT" ]; then
+            VERSION_CODE="$PROP_CODE"
+          fi
 
           TAG="${VERSION_CODE}"
           VERSION="v${TAG}"

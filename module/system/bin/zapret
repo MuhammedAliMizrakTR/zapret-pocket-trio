@@ -389,6 +389,78 @@ current_engine() {
     echo "$_ce_val"
 }
 
+# Engine of one strategy file: prints 1 or 2.
+strategy_engine() {
+    _se_engine=1
+    _se_file="$STRATEGY_DIR/$1.sh"
+    if [ -f "$_se_file" ]; then
+        _se_val="$(grep -oE 'ZAPRET=[12]' "$_se_file" 2>/dev/null | tail -1 | sed 's/ZAPRET=//')"
+        [ -n "$_se_val" ] && _se_engine="$_se_val"
+    fi
+    printf '%s\n' "$_se_engine"
+}
+
+# Switch the whole stack between the zapret2 engine and the legacy engine by
+# picking the twin of the current strategy. Never invents a strategy: if no
+# twin exists we fall back to the engine's own default profile.
+engine_switch() {
+    _es_want="$1"
+    _es_cur="$(current_strategy)"
+
+    case "$_es_want" in
+        2|z2|zapret2|new)
+            case "$_es_cur" in
+                *_z2)
+                    echo "- Already on zapret2 ($_es_cur)"
+                    return 0
+                    ;;
+            esac
+            if [ -f "$STRATEGY_DIR/${_es_cur}_z2.sh" ]; then
+                _es_target="${_es_cur}_z2"
+            elif [ -f "$STRATEGY_DIR/general_z2.sh" ]; then
+                _es_target="general_z2"
+            elif [ -f "$STRATEGY_DIR/Default_z2.sh" ]; then
+                _es_target="Default_z2"
+            else
+                echo "! No zapret2 (ZAPRET=2) strategy is installed"
+                echo "! nfqws2 binary: $([ -x "$ZAPRET_DIR/nfqws2" ] && echo present || echo MISSING)"
+                return 1
+            fi
+            ;;
+        1|legacy|zapret1|old)
+            case "$_es_cur" in
+                *_z2)
+                    _es_base="${_es_cur%_z2}"
+                    if [ -f "$STRATEGY_DIR/$_es_base.sh" ]; then
+                        _es_target="$_es_base"
+                    elif [ -f "$STRATEGY_DIR/general.sh" ]; then
+                        _es_target="general"
+                    else
+                        echo "! No legacy twin for $_es_cur"
+                        return 1
+                    fi
+                    ;;
+                *)
+                    echo "- Already on the legacy engine ($_es_cur)"
+                    return 0
+                    ;;
+            esac
+            ;;
+        *)
+            echo "! Usage: zapret engine [2|legacy]"
+            return 1
+            ;;
+    esac
+
+    printf '%s\n' "$_es_target" > "$CURRENT_STRATEGY_FILE"
+    echo "- Engine switched: $_es_target (zapret$(strategy_engine "$_es_target"))"
+    if service_is_running; then
+        echo "- Restarting to apply the engine switch..."
+        restart_payload
+    fi
+    return 0
+}
+
 engine_command() {
     _ec_strat="$(current_strategy)"
     _ec_eng="$(current_engine)"
@@ -418,7 +490,7 @@ command_info() {
     echo "  stop                               - Stop the zapret service"
     echo "  restart                            - Restart the zapret service"
     echo "  status                             - Print service status"
-    echo "  strategy                           - Show strategies and prompt for selection"
+    echo "  strategy [name|list]               - Select a strategy (or list them)"
     echo "  import-strategy <url>              - Download a strategy script"
     echo "  test [url1 url2 ...]               - Test all strategies via curl and report the best"
     echo "  testurl [url1 url2 ...]            - Quick-test the CURRENT strategy against blocked sites"
@@ -430,6 +502,17 @@ command_info() {
     echo "  search <entry1 entry2 ...>         - Search entries across zapret lists"
     echo "  setup bypass-calls [1|0]           - Enable or disable bypass calls"
     echo "  setup debug [1|0]                  - Enable or disable persistent debug logging"
+    echo "  setup guard [1|0]                  - Enable/disable battery/SGKILL protection"
+    echo "  setup health-monitor [1|0]         - Enable/disable the health watchdog"
+    echo "  setup network-watch [1|0]          - React to network changes"
+    echo "  setup auto-optimize [1|0]          - Auto-run the strategy autopilot on failure"
+    echo "  setup pause-vpn [1|0]              - Suspend zapret while a VPN/tunnel is up"
+    echo "  setup pause-open-wifi [1|0]        - Suspend zapret on open / Enhanced Open (NONE/OWE) Wi-Fi"
+    echo "  setup pause-wifi-enterprise [1|0]  - Suspend zapret on WPA2/WPA3-Enterprise (EAP) Wi-Fi"
+    echo "  setup dnscrypt [1|0]               - Enable/disable the DNS half"
+    echo "  setup pause-captive-portal [1|0]   - Suspend zapret behind a captive portal"
+    echo "  setup advanced-ui [1|0]            - Show legacy engine options in the WebUI"
+    echo "  setup language [auto|tr|ru|en]     - WebUI language"
     echo "  setup ipset-filter [none|loaded|any] - Set ipset-all mode"
     echo "  setup ipset-link [none|url]        - Set ipset-service source"
     echo "  setup cloaking-rules [none|url]    - Set dnscrypt cloaking-rules source"
@@ -437,8 +520,19 @@ command_info() {
     echo "  setup blocked-ips [none|url]       - Set dnscrypt blocked-ips source"
     echo "  setup list-general [none|url]      - Set list-general source"
     echo "  setup interface-only [none|iface[,iface...]] - Restrict iptables rules to interface(s)"
-    echo "  engine                             - Show the current strategy's engine (set ZAPRET=2"
-    echo "                                       in a strategy file to use zapret2 / nfqws2)"
+    echo "  engine                             - Show the current strategy's engine"
+    echo "  engine 2|legacy                    - Switch engine (picks the strategy twin)"
+    echo "  info                               - Machine-readable state block"
+    echo "  version                            - Print the module version"
+    echo "  lang [auto|tr|ru|en]               - Get/set the UI language"
+    echo "  guard [status|on|off|apply|detect] - Battery/SGKILL guard for the root manager"
+    echo "                                       and the engine processes"
+    echo "  watchdog [status|on|off|check]     - Health supervision + network watching"
+    echo "  watchdog state                     - \"<desired> <pause> <health>\" one-liner"
+    echo "  install [--live]                   - Take over a freshly installed module (no reboot)"
+    echo "  autopilot [start|quick|status|stop] - Find and apply the best strategy"
+    echo "  health                             - Run one health pass and print it"
+    echo "  dnscrypt [status|on|off]           - Switch the DNS half (dnscrypt-proxy)"
     echo "  telegram-bypass [on|off]           - Enable/disable Telegram bypass (tg-ws-proxy)"
     echo "  telegram-bypass status             - Show Telegram bypass status"
     echo "  telegram-bypass link               - Print MTProto proxy deep link"
@@ -457,14 +551,43 @@ list_strategies() {
 strategy_command() {
     current="$(current_strategy)"
     echo "! Current strategy: $current"
+
+    case "$1" in
+        list|show|ls)
+            echo "- Available strategies:"
+            list_strategies
+            return 0
+            ;;
+        "")
+            ;;
+        *)
+            # Non-interactive selection — this is what the WebUI and the
+            # autopilot use. The interactive prompt below stays for terminals.
+            if [ -f "$STRATEGY_DIR/$1.sh" ]; then
+                printf '%s\n' "$1" > "$CURRENT_STRATEGY_FILE"
+                echo "- Strategy set to $1"
+                echo "- Engine: zapret$(strategy_engine "$1")"
+                if service_is_running; then
+                    echo "- Restarting to apply the new strategy..."
+                    restart_payload
+                    _sc_waited=0
+                    while [ "$_sc_waited" -lt 12 ]; do
+                        nfqws_is_running && break
+                        sleep 1
+                        _sc_waited=$((_sc_waited + 1))
+                    done
+                    nfqws_is_running && echo "- Service running with $1" || echo "! Service did not come back — check: zapret status"
+                fi
+                return 0
+            fi
+            echo "! Strategy not found: $1"
+            echo "- Run 'zapret strategy list' to see the available names"
+            return 1
+            ;;
+    esac
+
     echo "- Available strategies:"
     list_strategies
-
-    if [ -n "$1" ]; then
-        echo "! strategy takes no arguments"
-        echo "! Use the interactive prompt instead"
-        return 1
-    fi
 
     printf '%s' "Select strategy name: " >&2
     IFS= read -r selected || selected=""
@@ -577,6 +700,9 @@ set_boolean_file() {
 module_stack_is_running() {
     service_is_running || return 1
     nfqws_is_running || return 1
+    # The DNS half is optional: when the user switched it off, the stack is
+    # complete without it (turning it off must never look like a failure).
+    dnscrypt_enabled || return 0
     dnscrypt_supervisor_is_running || return 1
     dnscrypt_is_running || return 1
     return 0
@@ -591,10 +717,24 @@ zapret_core_running() {
     return 0
 }
 
+# Wrap a start/stop/restart so the watchdog knows the change is intentional and
+# does not race us (it would otherwise see "payload down" and jump in).
+service_call() {
+    busy_mark
+    "$@"
+    _sc_rc=$?
+    busy_clear
+    return "$_sc_rc"
+}
+
 start_service() {
     ensure_layout
     ensure_default_config
     ensure_runtime_files
+    # An explicit start is the user's intent: record it and drop any suspension
+    # reason (a VPN that is still up will re-arm it on the next watchdog tick).
+    set_desired_state running
+    pause_clear
     # Don't apply firewall rules / start nfqws before the network is actually up
     # (boot race) — rules applied too early are silently lost. Returns fast when
     # connectivity is already present (manual start/restart), caps at ~2 min at boot.
@@ -614,17 +754,22 @@ start_service() {
         return 1
     fi
 
-    if [ ! -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
-        echo "! dnscrypt.sh not found"
-        return 1
-    fi
+    if dnscrypt_enabled; then
+        if [ ! -f "$DNSCRYPT_DIR/dnscrypt.sh" ]; then
+            echo "! dnscrypt.sh not found"
+            return 1
+        fi
 
-    if [ ! -x "$DNSCRYPT_DIR/dnscrypt-proxy" ]; then
-        echo "! dnscrypt-proxy not found"
-        return 1
+        if [ ! -x "$DNSCRYPT_DIR/dnscrypt-proxy" ]; then
+            echo "! dnscrypt-proxy not found"
+            return 1
+        fi
     fi
 
     if module_stack_is_running; then
+        # Payload is fine; make sure the supervisors are resident too (they can
+        # be missing after a manual kill or a ROM update wiped them).
+        start_module_extras
         echo "- Service already running"
         return 0
     fi
@@ -645,7 +790,7 @@ start_service() {
         started_any=1
     fi
 
-    if ! dnscrypt_supervisor_is_running || ! dnscrypt_is_running; then
+    if dnscrypt_enabled && { ! dnscrypt_supervisor_is_running || ! dnscrypt_is_running; }; then
         if debug_enabled; then
             debug_log "starting dnscrypt runner in foreground-attached background mode"
             CLI_DEBUG=1 sh "$DNSCRYPT_DIR/dnscrypt.sh" &
@@ -667,6 +812,7 @@ start_service() {
     done
 
     if module_stack_is_running; then
+        start_module_extras
         echo "- Service started"
         return 0
     fi
@@ -674,15 +820,24 @@ start_service() {
     # DNSCrypt is best-effort: a running nfqws core means the DPI bypass works even
     # if DNSCrypt did not come up (e.g. its upstream is unreachable on this network).
     if zapret_core_running; then
+        start_module_extras
         echo "- Service started (DPI bypass active; DNSCrypt is not running)"
         return 0
     fi
 
+    # The payload did not come up. Keep the supervisors anyway: the watchdog is
+    # what retries (boot-time network races, a slow dnscrypt DoH probe, a
+    # strategy that needs re-arming) and the guard keeps priorities in place.
+    start_module_extras
     echo "! Failed to start: zapret core (nfqws) did not come up"
     return 1
 }
 
 stop_service() {
+    # The user wants it off. Recording the intent is what keeps the watchdog
+    # from "recovering" the payload we just stopped on purpose.
+    set_desired_state stopped
+    pause_clear
     stop_module_service
     echo "- Service stopped"
 }
@@ -695,6 +850,8 @@ restart_service() {
 
 status_service() {
     if zapret_core_running; then
+        # A running core with the resolver switched off is still "running":
+        # dnscrypt is an optional half, not a prerequisite.
         echo "running"
         return 0
     fi
@@ -752,6 +909,48 @@ setup_command() {
             ;;
         debug)
             set_boolean_file "debug" "$DEBUG_FILE" "$value" || return 1
+            ;;
+        guard)
+            set_boolean_file "guard" "$GUARD_ENABLE_FILE" "$value" || return 1
+            ;;
+        health-monitor)
+            set_boolean_file "health-monitor" "$HEALTH_ENABLE_FILE" "$value" || return 1
+            ;;
+        network-watch)
+            set_boolean_file "network-watch" "$NETWORK_WATCH_FILE" "$value" || return 1
+            ;;
+        auto-optimize)
+            set_boolean_file "auto-optimize" "$AUTO_OPTIMIZE_FILE" "$value" || return 1
+            ;;
+        pause-vpn)
+            set_boolean_file "pause-vpn" "$CONFIG_DIR/pause-vpn" "$value" || return 1
+            ;;
+        pause-open-wifi)
+            set_boolean_file "pause-open-wifi" "$CONFIG_DIR/pause-open-wifi" "$value" || return 1
+            ;;
+        pause-wifi-enterprise)
+            set_boolean_file "pause-wifi-enterprise" "$PAUSE_ENTERPRISE_FILE" "$value" || return 1
+            ;;
+        pause-captive-portal)
+            set_boolean_file "pause-captive-portal" "$CONFIG_DIR/pause-captive-portal" "$value" || return 1
+            ;;
+        dnscrypt)
+            set_boolean_file "dnscrypt" "$DNSCRYPT_ENABLE_FILE" "$value" || return 1
+            ;;
+        advanced-ui)
+            set_boolean_file "advanced-ui" "$CONFIG_DIR/advanced-ui" "$value" || return 1
+            ;;
+        language)
+            case "$value" in
+                auto|tr|ru|en)
+                    printf '%s\n' "$value" > "$LANGUAGE_FILE"
+                    echo "- language set to $value"
+                    ;;
+                *)
+                    echo "! language must be one of: auto, tr, ru, en"
+                    return 1
+                    ;;
+            esac
             ;;
         ipset-filter)
             case "$value" in
@@ -1654,18 +1853,340 @@ telegram_bypass_command() {
     esac
 }
 
+# ---------------------------------------------------------------------------
+# v75 supervision commands
+# ---------------------------------------------------------------------------
+
+core_script() {
+    printf '%s\n' "$CORE_DIR/$1"
+}
+
+core_command() {
+    _cc_name="$1"
+    shift
+    _cc_script="$(core_script "$_cc_name")"
+    if [ ! -f "$_cc_script" ]; then
+        echo "! core script not installed: $_cc_script"
+        return 1
+    fi
+    sh "$_cc_script" "$@"
+}
+
+# guard: battery / SGKILL / OOM protection for the root manager + engine
+guard_command() {
+    case "$1" in
+        ""|status)
+            core_command guard.sh status
+            ;;
+        on|1)
+            printf '1\n' > "$GUARD_ENABLE_FILE"
+            echo "- Guard enabled"
+            start_module_extras
+            ;;
+        off|0)
+            printf '0\n' > "$GUARD_ENABLE_FILE"
+            sh "$CORE_DIR/guard.sh" stop >/dev/null 2>&1 || true
+            echo "- Guard disabled"
+            ;;
+        apply|once)
+            core_command guard.sh apply
+            echo "- Guard rules applied"
+            ;;
+        detect)
+            core_command guard.sh detect
+            ;;
+        *)
+            echo "! Usage: zapret guard [status|on|off|apply|detect]"
+            return 1
+            ;;
+    esac
+}
+
+# The DNS half has its own switch. Turning it off tears down dnscrypt-proxy and
+# the 53 -> 5253 redirect in one go; DNS falls back to the system resolver and
+# the DPI bypass is untouched. Turning it back on restarts only that half.
+dnscrypt_command() {
+    case "$1" in
+        ""|status)
+            if dnscrypt_enabled; then
+                echo "enabled=1"
+            else
+                echo "enabled=0"
+            fi
+            if dnscrypt_is_running; then echo "running=1"; else echo "running=0"; fi
+            ;;
+        on|1|enable)
+            busy_mark
+            printf '1\n' > "$DNSCRYPT_ENABLE_FILE" 2>/dev/null || true
+            if zapret_core_running; then
+                echo "- DNS half enabled — starting dnscrypt"
+                start_dnscrypt_half
+                _dc_waited=0
+                while [ "$_dc_waited" -lt 6 ]; do
+                    dnscrypt_is_running && break
+                    sleep 1
+                    _dc_waited=$((_dc_waited + 1))
+                done
+            fi
+            busy_clear
+            echo "- DNS half: on"
+            ;;
+        off|0|disable)
+            busy_mark
+            printf '0\n' > "$DNSCRYPT_ENABLE_FILE" 2>/dev/null || true
+            echo "- DNS half disabled — stopping dnscrypt"
+            stop_dnscrypt_half
+            busy_clear
+            echo "- DNS half: off"
+            ;;
+        *)
+            echo "! Usage: zapret dnscrypt [status|on|off]"
+            return 1
+            ;;
+    esac
+}
+
+watchdog_command() {
+    case "$1" in
+        ""|status)
+            core_command watchdog.sh status
+            ;;
+        on|1)
+            printf '1\n' > "$HEALTH_ENABLE_FILE"
+            echo "- Health monitor enabled"
+            start_module_extras
+            ;;
+        off|0)
+            printf '0\n' > "$HEALTH_ENABLE_FILE"
+            sh "$CORE_DIR/watchdog.sh" stop >/dev/null 2>&1 || true
+            echo "- Health monitor disabled"
+            ;;
+        now|once|check)
+            core_command watchdog.sh once
+            ;;
+        state)
+            # "<desired> <pause> <health>" — one line, for scripts/widgets.
+            sh "$CORE_DIR/watchdog.sh" state
+            ;;
+        stop)
+            sh "$CORE_DIR/watchdog.sh" stop
+            ;;
+        *)
+            echo "! Usage: zapret watchdog [status|on|off|check|stop]"
+            return 1
+            ;;
+    esac
+}
+
+autopilot_command() {
+    case "$1" in
+        ""|start|run)
+            _ap_flag=""
+            [ "$2" = "--quick" ] && _ap_flag="--quick"
+            core_command autopilot.sh start $_ap_flag
+            ;;
+        quick)
+            core_command autopilot.sh start --quick
+            ;;
+        foreground)
+            shift
+            core_command autopilot.sh run "$@"
+            ;;
+        status)
+            core_command autopilot.sh status
+            ;;
+        stop)
+            core_command autopilot.sh stop
+            ;;
+        *)
+            echo "! Usage: zapret autopilot [start|quick|status|stop]"
+            return 1
+            ;;
+    esac
+}
+
+# health: one fresh pass of the exact checks the watchdog performs, printed for
+# humans. Exit code 0 = healthy, 1 = unhealthy.
+health_command() {
+    core_command watchdog.sh once >/dev/null 2>&1
+    echo "Health"
+    if [ -f "$HEALTH_STATE" ]; then
+        while IFS= read -r _hc_line || [ -n "$_hc_line" ]; do
+            [ -n "$_hc_line" ] || continue
+            printf '  %s\n' "$_hc_line"
+        done < "$HEALTH_STATE"
+    else
+        echo "  no data"
+        return 1
+    fi
+    _hc_status="$(grep -m1 '^status=' "$HEALTH_STATE" 2>/dev/null | sed 's/^status=//')"
+    # Nothing is broken when the payload is deliberately down.
+    case "$_hc_status" in
+        healthy|paused|stopped) return 0 ;;
+    esac
+    return 1
+}
+
+language_command() {
+    case "$1" in
+        ""|get|show)
+            echo "system=$(system_language)"
+            echo "configured=$(config_value "$LANGUAGE_FILE" "auto")"
+            echo "effective=$(effective_language)"
+            ;;
+        auto|tr|ru|en)
+            printf '%s\n' "$1" > "$LANGUAGE_FILE"
+            echo "- Language set to $1"
+            ;;
+        *)
+            echo "! Usage: zapret lang [auto|tr|ru|en]"
+            return 1
+            ;;
+    esac
+}
+
+version_command() {
+    _v_version="$(grep -m1 '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)"
+    echo "${_v_version:-unknown}"
+}
+
+# info: one machine-readable block for scripts and the WebUI.
+# ---------------------------------------------------------------------------
+# Live install hand-off (v76)
+#
+# The installer replaces /data/adb/modules/zapret while the OLD code is still
+# running from those very paths: after the swap every running process points at
+# files that no longer exist, and nothing restarts it until the next reboot.
+# customize.sh cannot fix that itself (it runs from modules_update, and that
+# directory is renamed only after it exits), so it schedules
+# `zapret install --live` and this command performs the takeover:
+#
+#   stop the old runtime -> drop stale state/pids -> start the new code
+#
+# Everything happens without a reboot and config/ is never touched.
+# ---------------------------------------------------------------------------
+install_command() {
+    _ic_mode="${1:---live}"
+    case "$_ic_mode" in
+        --live|live) _ic_live=1 ;;
+        *)           _ic_live=0 ;;
+    esac
+    # Do the work detached: the caller is the installer's short-lived waiter and
+    # must not be blocked by a 2-minute start.
+    spawn_detached "sh '$MODPATH/system/bin/zapret' install-run $_ic_live"
+    echo "- Live takeover scheduled"
+    return 0
+}
+
+install_run() {
+    _ir_live="${1:-1}"
+    ensure_layout
+    ensure_default_config
+    busy_mark
+
+    echo "- Stopping the previous runtime"
+    stop_module_service >/dev/null 2>&1 || true
+    stop_tg_ws_proxy >/dev/null 2>&1 || true
+    # Belt and braces: anything still running from the replaced paths is stale
+    # by definition (different code, same filename).
+    pkill -TERM -f "$MODPATH/core/watchdog.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/core/guard.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/core/autopilot.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/zapret/zapret.sh" >/dev/null 2>&1 || true
+    pkill -TERM -f "$MODPATH/dnscrypt/dnscrypt.sh" >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$MODPATH/core/watchdog.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/core/guard.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/zapret/zapret.sh" >/dev/null 2>&1 || true
+    pkill -KILL -f "$MODPATH/dnscrypt/dnscrypt.sh" >/dev/null 2>&1 || true
+
+    for _ir_pf in "$ZAPRET_PID_FILE" "$NFQWS_PID_FILE" "$DNSCRYPT_SUP_PID_FILE" \
+                  "$DNSCRYPT_PID_FILE" "$GUARD_PID_FILE" "$WATCHDOG_PID_FILE" \
+                  "$AUTOPILOT_PID_FILE" "$TG_WS_PROXY_PID_FILE"; do
+        remove_pidfile "$_ir_pf"
+    done
+    rm -f "$RUN_DIR/busy" 2>/dev/null || true
+
+    # Leftovers of the update mechanism and of older layouts. Nothing here is
+    # user data (config/, list/user files and dnscrypt/*-user.txt are kept).
+    rm -rf /data/adb/modules_update/zapret 2>/dev/null || true
+    cleanup_deprecated_layout >/dev/null 2>&1 || true
+    # A live update is often applied by unzipping the tree over the module dir,
+    # and zip does not carry the executable bit reliably: fix the whole tree once.
+    if [ -d "$CORE_DIR" ]; then
+        chmod 0755 "$CORE_DIR" 2>/dev/null || true
+        for _ir_f in "$CORE_DIR"/*.sh; do
+            [ -f "$_ir_f" ] && chmod 0755 "$_ir_f" 2>/dev/null
+        done
+    fi
+    chmod 0755 "$MODPATH"/*.sh 2>/dev/null || true
+    chmod 0755 "$ZAPRET_DIR"/*.sh 2>/dev/null || true
+    chmod 0755 "$DNSCRYPT_DIR"/*.sh 2>/dev/null || true
+    chmod 0755 "$MODPATH/system/bin/zapret" 2>/dev/null || true
+    [ -f "$MODPATH/core/guard.sh" ] && sh "$MODPATH/core/guard.sh" apply >/dev/null 2>&1 || true
+
+    if [ "$_ir_live" != "1" ]; then
+        busy_clear
+        echo "- Runtime reset (not started)"
+        return 0
+    fi
+    if [ "$(desired_state)" = "stopped" ]; then
+        busy_clear
+        echo "- Module was stopped by the user — leaving it stopped"
+        return 0
+    fi
+    if [ -n "$(pause_reason)" ]; then
+        echo "- Suspended ($(pause_reason)) — supervisors take over"
+        start_module_extras >/dev/null 2>&1 || true
+        busy_clear
+        return 0
+    fi
+
+    echo "- Starting the new version"
+    start_service
+    busy_clear
+    return 0
+}
+
+info_command() {
+    _i_nfqws=0; nfqws_is_running && _i_nfqws=1
+    _i_dnscrypt=0; dnscrypt_is_running && _i_dnscrypt=1
+    _i_guard=0; pidfile_is_running "$GUARD_PID_FILE" && _i_guard=1
+    _i_watchdog=0; pidfile_is_running "$WATCHDOG_PID_FILE" && _i_watchdog=1
+    _i_autopilot=0; pidfile_is_running "$AUTOPILOT_PID_FILE" && _i_autopilot=1
+    printf 'version=%s\n' "$(grep -m1 '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)"
+    printf 'strategy=%s\n' "$(current_strategy)"
+    printf 'engine=%s\n' "$(current_engine)"
+    printf 'nfqws=%s\n' "$_i_nfqws"
+    printf 'dnscrypt=%s\n' "$_i_dnscrypt"
+    printf 'dnscrypt-enabled=%s\n' "$(dnscrypt_enabled && echo 1 || echo 0)"
+    printf 'guard=%s\n' "$_i_guard"
+    printf 'watchdog=%s\n' "$_i_watchdog"
+    printf 'autopilot=%s\n' "$_i_autopilot"
+    printf 'language=%s\n' "$(effective_language)"
+    printf 'root-manager=%s\n' "$(cat "$ROOT_MANAGER_FILE" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    printf 'health=%s\n' "$(grep -m1 '^status=' "$HEALTH_STATE" 2>/dev/null | sed 's/^status=//')"
+    printf 'desired=%s\n' "$(desired_state)"
+    printf 'pause=%s\n' "$(pause_reason)"
+    printf 'pause-since=%s\n' "$(cat "$PAUSE_SINCE_FILE" 2>/dev/null | head -1)"
+}
+
 [ "$CLI_DEBUG" = "1" ] && set -x
 
 case "$1" in
     ""|help|-help|--help|h|--h|-h) command_info ;;
-    start) start_service ;;
-    stop) stop_service ;;
-    restart) restart_service ;;
+    start) service_call start_service ;;
+    stop) service_call stop_service ;;
+    restart) service_call restart_service ;;
     status) status_service ;;
     running) module_stack_is_running ;;
+    info) info_command ;;
+    version) version_command ;;
     strategy) strategy_command "$2" ;;
     import-strategy) import_strategy "$2" ;;
-    engine) engine_command ;;
+    engine) 
+        if [ -n "$2" ]; then engine_switch "$2"; else engine_command; fi
+        ;;
     test) shift; test_command "$@" ;;
     testurl) shift; testurl_command "$@" ;;
     ipset-update) ipset_update ;;
@@ -1674,5 +2195,13 @@ case "$1" in
     search) shift; search_command "$@" ;;
     setup) setup_command "$2" "$3" "$4" ;;
     telegram-bypass) shift; telegram_bypass_command "$@" ;;
+    guard) shift; guard_command "$@" ;;
+    watchdog) shift; watchdog_command "$@" ;;
+    autopilot) shift; autopilot_command "$@" ;;
+    health) health_command ;;
+    dnscrypt) shift; dnscrypt_command "$@" ;;
+    install) shift; install_command "$@" ;;
+    install-run) shift; install_run "$@" ;;
+    lang|language) shift; language_command "$@" ;;
     *) command_info ;;
 esac

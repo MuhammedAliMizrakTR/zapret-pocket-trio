@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="tr">
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
@@ -62,6 +62,9 @@
             margin: 4px 0 10px 0;
             color: var(--text-secondary);
             font-size: 1rem;
+        }
+        #home-strategy {
+            margin-left: 8px;
         }
         .version-info {
             font-size: 0.8em;
@@ -146,6 +149,48 @@
         }
         .status-indicator.stopped .text {
             color: var(--text-secondary);
+        }
+        /* v77: the two status rows are switches, and an in-flight change must be
+           visible (and un-clickable) instead of looking frozen. */
+        .status-item.clickable {
+            cursor: pointer;
+            border-radius: 8px;
+            padding: 6px 8px;
+            margin: 0 -8px;
+            transition: background-color 0.15s;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .status-item.clickable:active {
+            background-color: rgba(128, 128, 128, 0.15);
+        }
+        .status-item.busy {
+            pointer-events: none;
+            opacity: 0.65;
+        }
+        .status-indicator.pending .dot {
+            background-color: var(--text-secondary);
+            border-color: var(--text-secondary);
+            animation: zpt-pulse 0.9s ease-in-out infinite;
+        }
+        .status-indicator.disabled .dot {
+            background-color: transparent;
+            border-style: dashed;
+        }
+        .status-indicator.disabled .text {
+            color: var(--text-secondary);
+            font-style: italic;
+        }
+        @keyframes zpt-pulse {
+            0%, 100% { opacity: 0.25; }
+            50% { opacity: 1; }
+        }
+        .wifi-lists textarea {
+            width: 100%;
+            min-height: 74px;
+            box-sizing: border-box;
+            font-family: monospace;
+            font-size: 12px;
+            resize: vertical;
         }
         .controls {
             display: grid;
@@ -911,6 +956,19 @@ body.light-theme #error-overlay {
 </div>
 </div>
 </div>
+<div class="hidden" id="welcome-overlay">
+<div id="welcome-modal">
+<h3 data-i18n="welcome_title"></h3>
+<p class="hint" data-i18n="welcome_body"></p>
+<p class="hint warn" data-i18n="welcome_warn"></p>
+<div class="modal-actions">
+<button class="btn" data-i18n="welcome_skip" id="welcome-skip"></button>
+<button class="btn" data-i18n="welcome_optimize" id="welcome-optimize"></button>
+</div>
+<p class="hint" data-i18n="welcome_hint"></p>
+</div>
+</div>
+<div id="toast"></div>
 <div class="hidden" id="error-overlay"></div>
 <div class="container">
 <section class="page active" id="page-home">
@@ -920,13 +978,14 @@ body.light-theme #error-overlay {
 <span id="module-version">
        v...
       </span>
+<span id="home-strategy"></span>
 </div>
 </header>
 <main>
 <div class="card">
 <h2 class="card-title" data-i18n="status_card_title">Статус</h2>
 <div class="status-list">
-<div class="status-item">
+<div class="status-item clickable" id="row-zapret" role="button" tabindex="0" data-i18n-title="row_toggle_hint">
 <span data-i18n="status_zapret">
          zapret
         </span>
@@ -938,7 +997,7 @@ body.light-theme #error-overlay {
          </span>
 </div>
 </div>
-<div class="status-item">
+<div class="status-item clickable" id="row-dnscrypt" role="button" tabindex="0" data-i18n-title="row_toggle_hint_dnscrypt">
 <span data-i18n="status_dnscrypt">
          DNSCrypt Proxy
         </span>
@@ -975,17 +1034,63 @@ body.light-theme #error-overlay {
 </button>
 </div>
 </div>
+<div class="card" id="card-guard">
+<div class="card-head">
+<h2 class="card-title" data-i18n="protect_title">Protection</h2>
+<span class="pill idle" id="guard-pill">—</span>
+</div>
+<p class="hint" data-i18n="protect_hint"></p>
+<div class="kv">
+<div class="kv-row"><span class="kv-key" data-i18n="protect_root"></span><span class="kv-val" id="guard-root">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="protect_whitelisted"></span><span class="kv-val" id="guard-whitelisted">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="protect_protected"></span><span class="kv-val" id="guard-protected">—</span></div>
+</div>
+<button class="btn btn-full" data-i18n="protect_apply" id="btn-guard-apply"></button>
+</div>
+<div class="card" id="card-health">
+<div class="card-head">
+<h2 class="card-title" data-i18n="health_title">Health</h2>
+<span class="pill idle" id="health-pill">—</span>
+</div>
+<p class="hint" data-i18n="health_hint"></p>
+<div class="kv">
+<div class="kv-row"><span class="kv-key" data-i18n="health_procs"></span><span class="kv-val" id="health-procs">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_internet"></span><span class="kv-val" id="health-internet">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_tcp"></span><span class="kv-val" id="health-tcp">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_udp"></span><span class="kv-val" id="health-udp">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_network"></span><span class="kv-val" id="health-network">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_wifi"></span><span class="kv-val" id="health-wifi">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_pause"></span><span class="kv-val" id="health-pause">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_action"></span><span class="kv-val" id="health-action">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="health_checked"></span><span class="kv-val" id="health-checked">—</span></div>
+</div>
+<button class="btn btn-full" data-i18n="health_check_now" id="btn-health-check"></button>
+</div>
+<div class="card" id="card-auto">
+<div class="card-head">
+<h2 class="card-title" data-i18n="auto_title">Autopilot</h2>
+<span class="pill idle" id="auto-pill">—</span>
+</div>
+<p class="hint" data-i18n="auto_hint"></p>
+<div class="bar"><span id="auto-bar"></span></div>
+<div class="kv">
+<div class="kv-row"><span class="kv-key" data-i18n="auto_state"></span><span class="kv-val" id="auto-state">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="auto_progress"></span><span class="kv-val" id="auto-progress">—</span></div>
+<div class="kv-row"><span class="kv-key" data-i18n="auto_best"></span><span class="kv-val" id="auto-best">—</span></div>
+</div>
+<button class="btn btn-full" data-i18n="auto_run" id="btn-auto-run"></button>
+<button class="btn btn-full hidden" data-i18n="auto_stop" id="btn-auto-stop"></button>
+<p class="hint warn" data-i18n="auto_warn"></p>
+</div>
 <div class="credits-section">
 <p class="credits-text">
-       zapret Pocket by
-       <a href="javascript:void(0)" id="sevcator-link" target="_blank">
+<span data-i18n="credits_by">WebUI: Muhammed Ali</span>
+<br/>
+<span data-i18n="credits_based">based on zapret Pocket / sevcator</span>
+<br/>
+<a href="javascript:void(0)" id="sevcator-link" target="_blank">
         sevcator
        </a>
-<br/>
-       WebUI for module by
-       <span class="credits-author">
-        @nigga2011
-       </span>
 </p>
 </div>
 </main>
@@ -1295,6 +1400,119 @@ body.light-theme #error-overlay {
 </div>
 </div>
 <div class="card">
+<h2 class="card-title" data-i18n="engine_title"></h2>
+<p class="hint" data-i18n="engine_hint"></p>
+<div class="kv">
+<div class="kv-row"><span class="kv-key" data-i18n="engine_current"></span><span class="kv-val" id="engine-current">—</span></div>
+</div>
+<div class="seg">
+<button class="btn" data-i18n="engine_z2" id="btn-engine-z2"></button>
+<button class="btn" data-i18n="engine_legacy" id="btn-engine-legacy"></button>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="advanced_toggle"></label>
+<span class="hint" data-i18n="advanced_hint"></span>
+</div>
+<label class="switch">
+<input id="toggle-advanced" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+</div>
+<div class="card">
+<h2 class="card-title" data-i18n="auto_title"></h2>
+<div class="settings">
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="auto_optimize"></label>
+<span class="hint" data-i18n="auto_optimize_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-auto-optimize" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="auto_network_watch"></label>
+<span class="hint" data-i18n="auto_network_watch_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-network-watch" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="auto_autorestart"></label>
+<span class="hint" data-i18n="auto_autorestart_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-autorestart" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_vpn"></label>
+<span class="hint" data-i18n="pause_vpn_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-vpn" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_openwifi"></label>
+<span class="hint" data-i18n="pause_openwifi_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-openwifi" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_portal"></label>
+<span class="hint" data-i18n="pause_portal_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-portal" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+</div>
+</div>
+<div class="card" id="card-wifi">
+<h2 class="card-title" data-i18n="wifi_title">Wi-Fi</h2>
+<div class="settings">
+<div class="setting-item">
+<div class="setting-text">
+<label data-i18n="pause_enterprise"></label>
+<span class="hint" data-i18n="pause_enterprise_desc"></span>
+</div>
+<label class="switch">
+<input id="toggle-pause-enterprise" type="checkbox"/>
+<span class="slider"></span>
+</label>
+</div>
+<div class="setting-item stacked">
+<label data-i18n="wifi_open_list"></label>
+<span class="hint" data-i18n="wifi_open_list_desc"></span>
+<textarea id="wifi-open-list" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+</div>
+<div class="setting-item stacked">
+<label data-i18n="wifi_keep_list"></label>
+<span class="hint" data-i18n="wifi_keep_list_desc"></span>
+<textarea id="wifi-keep-list" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+</div>
+<button class="btn btn-full" data-i18n="wifi_save" id="btn-wifi-save"></button>
+<p class="hint" data-i18n="wifi_detect_hint"></p>
+</div>
+</div>
+<div class="card">
 <h2 class="card-title" data-i18n="interface_settings_title">Интерфейс</h2>
 <div class="settings">
 <div class="setting-item">
@@ -1308,6 +1526,8 @@ body.light-theme #error-overlay {
 <div class="setting-item stacked">
 <label data-i18n="language">Язык</label>
 <select id="language-select">
+<option value="auto" data-i18n="language_auto">Otomatik / Авто / Auto</option>
+<option value="tr">Türkçe</option>
 <option value="ru">Русский</option>
 <option value="en">English</option>
 </select>
@@ -1396,7 +1616,206 @@ body.light-theme #error-overlay {
 </footer>
 <script>
         const LANG_DATA = {
+            tr: {
+                "language_auto": "Otomatik (sistem dili)",
+                "home_title": "zapret",
+                "status_card_title": "Durum",
+                "status_zapret": "zapret",
+                "status_dnscrypt": "DNSCrypt Proxy",
+                "controls_card_title": "Kontrol",
+                "btn_start": "Başlat",
+                "btn_stop": "Durdur",
+                "btn_restart": "Yeniden başlat",
+                "editor_title": "Liste düzenleyici",
+                "list_custom": "Alan adları (bypass)",
+                "list_exclude": "Alan adları (hariç)",
+                "ipset_custom": "IP / ağ (bypass)",
+                "ipset_exclude": "IP / ağ (hariç)",
+                "cloaking_rules": "Gizleme kuralları",
+                "blocked_names": "Engelli alan adları",
+                "blocked_ips": "Engelli IP'ler",
+                "line_counter": "Satır: {count}",
+                "btn_clear_title": "Listeyi temizle",
+                "btn_save": "Kaydet",
+                "settings_title": "Ayarlar",
+                "module_settings_title": "Modül ayarları",
+                "bypass_calls": "Görüşme bypass'ını aç",
+                "debug_logging": "Hata ayıklama kayıtları",
+                "update_lists": "Listeleri güncelle",
+                "test_title": "Strateji testi",
+                "test_current": "Mevcut stratejiyi test et",
+                "test_all": "Tüm stratejileri test et (uzun)",
+                "test_running": "Test sürüyor...",
+                "test_open": "Strateji testi",
+                "select_all": "Tümünü seç",
+                "deselect_all": "Seçimi kaldır",
+                "btn_run": "Çalıştır",
+                "btn_close": "Kapat",
+                "test_progress": "Test edildi",
+                "test_in_progress": "test ediliyor",
+                "test_show_log": "Günlüğü göster",
+                "test_hide_log": "Günlüğü gizle",
+                "editor_active": "Etkin listeler (otomatik güncellenir): alan adı {g}, IP aralığı {i}, hariç {ex}. Aşağısı sizin ekledikleriniz.",
+                "import_strategy": "Strateji içe aktar",
+                "import_strategy_placeholder": "Bağlantıyı yapıştırın",
+                "import_strategy_confirm": "İçe aktar",
+                "btn_cancel": "İptal",
+                "active_strategy": "Strateji",
+                "ipset_filter": "IP filtre modu",
+                "ipset_filter_none": "Kapalı",
+                "ipset_filter_loaded": "Sadece yüklenenler",
+                "ipset_filter_any": "Listedeki tümü",
+                "interface_only": "Sadece arayüzler (virgülle)",
+                "engine_label": "Motor",
+                "custom_links_title": "Özel kaynaklar",
+                "list_general_link": "Alan adı listesi bağlantısı",
+                "ipset_link": "IP (ipset) listesi bağlantısı",
+                "cloaking_rules_link": "Gizleme kuralları bağlantısı",
+                "blocked_names_link": "Engelli alan adları bağlantısı",
+                "blocked_ips_link": "Engelli IP'ler bağlantısı",
+                "note_restart": "Ayarları değiştirdikten sonra servisi yeniden başlatın.",
+                "telegram_bypass_title": "tg-ws-proxy",
+                "telegram_bypass_enable": "Etkinleştir",
+                "telegram_bypass_proxy_status": "Proxy durumu",
+                "telegram_bypass_port": "Port",
+                "telegram_bypass_secret": "Sır",
+                "telegram_bypass_copy": "Proxy'yi kopyala",
+                "tg_dc_title": "Telegram veri merkezleri (DC → IP)",
+                "tg_dc_hint": "Her satıra bir kural, biçim: numara:IP",
+                "tg_cfproxy_enable": "CF vekilini aç",
+                "tg_cfproxy_domain": "Kendi alan adınız",
+                "tg_cfworker_domain": "Cloudflare Worker alan adı",
+                "tg_perf_title": "Günlük ve performans",
+                "tg_verbose": "Ayrıntılı günlük (verbose)",
+                "tg_bufkb": "Tampon, KB (varsayılan 256)",
+                "tg_pool_size": "WebSocket havuzu (varsayılan 4)",
+                "tg_log_max_mb": "Günlük boyutu, MB",
+                "interface_settings_title": "Arayüz",
+                "dark_theme": "Koyu tema",
+                "language": "Dil",
+                "logs_title": "Günlükler",
+                "copy_log_title": "Günlüğü kopyala",
+                "logs_empty": "Boş",
+                "logs_disabled": "Kapalı",
+                "logs_hint_debug": "Günlükler yalnızca hata ayıklama açıkken yazılır",
+                "loading": "Yükleniyor...",
+                "tab_home": "Ana sayfa",
+                "tab_editor": "Düzenleyici",
+                "tab_settings": "Ayarlar",
+                "tab_logs": "Günlükler",
+                "status_on": "Açık",
+                "status_off": "Kapalı",
+                "status_ok": "Sağlıklı",
+                "status_degraded": "Kısmi",
+                "status_failed": "Sorunlu",
+                "status_unknown": "Bilinmiyor",
+                "status_running": "Çalışıyor",
+                "status_stopped": "Durdu",
+                "refresh": "Yenile",
+                "copy_ok": "Kopyalandı",
+                "credits_by": "WebUI: Muhammed Ali",
+                "credits_based": "temel: zapret Pocket / sevcator",
+                "protect_title": "Pil ve SGKILL koruması",
+                "protect_hint": "Root yöneticisi ve motorlar (nfqws2 + dnscrypt) sistem tarafından öldürülmez. Pil tasarrufu, Doze ve alt işlem sınırı devre dışı bırakılır.",
+                "protect_state": "Koruma",
+                "protect_root": "Root yöneticisi",
+                "protect_protected": "Korunan süreç",
+                "protect_whitelisted": "Pil muafiyeti",
+                "protect_apply": "Korumayı uygula",
+                "health_title": "Sağlık izleme",
+                "health_hint": "Arka planda motorlar ve internet sürekli denetlenir. Ağ değişince engelli siteler test edilir, başarısızsa servisler yenilenir.",
+                "health_procs": "Motorlar",
+                "health_internet": "İnternet",
+                "health_tcp": "Engelli siteler (TCP)",
+                "health_udp": "DNS (UDP)",
+                "health_network": "Ağ",
+                "health_iface": "Arayüz",
+                "health_checked": "Son kontrol",
+                "health_action": "Son işlem",
+                "health_pause": "Duraklatma",
+                "health_fails": "Ardışık hata",
+                "status_paused": "Duraklatıldı",
+                "pause_why_vpn": "VPN açık",
+                "pause_why_open_wifi": "Açık Wi-Fi",
+                "pause_why_portal": "Giriş portalı",
+                "pause_why_manual": "Elle duraklatıldı",
+                "toast_pause_vpn": "VPN algılandı → zapret durduruldu",
+                "toast_pause_open_wifi": "Açık Wi-Fi algılandı → zapret durduruldu",
+                "toast_pause_portal": "Giriş portalı algılandı → zapret durduruldu",
+                "toast_resume": "Koşul kalktı → zapret yeniden başladı",
+                "pause_vpn": "VPN açılınca durdur",
+                "pause_vpn_desc": "VPN ya da tünel açıkken zapret ve dnscrypt kapalı kalsın",
+                "pause_openwifi": "Açık Wi-Fi'da durdur",
+                "pause_openwifi_desc": "Şifresiz (NONE/OWE) ağlarda ve listedeki adlarda dursun; giriş ekranı açılabilsin",
+                "pause_portal": "Giriş portalında durdur",
+                "pause_portal_desc": "Otel/kafe giriş sayfası algılanınca durdursun",
+                "pause_enterprise": "WPA-Enterprise'da durdur",
+                "pause_enterprise_desc": "EAP/802.1X kurumsal ağlarda zapret kapansın (varsayılan: açık)",
+                "wifi_title": "Wi-Fi ağları",
+                "wifi_open_list": "Ek olarak durdurulacak ağlar",
+                "wifi_open_list_desc": "Ağ protokolü NONE / OWE / Enterprise olarak algılanamıyorsa adı buraya ekleyin. Satır başına bir parça, büyük/küçük harf duyarsız, # yorum.",
+                "wifi_keep_list": "Asla durdurulmayacak ağlar",
+                "wifi_keep_list_desc": "Bu ağlarda zapret her zaman açık kalır — protokol kuralını da, üstteki listeyi de geçersiz kılar.",
+                "wifi_save": "Wi-Fi listelerini kaydet",
+                "wifi_detect_hint": "Protokol algılama açık Wi-Fi (NONE), Enhanced Open (OWE) ve WPA-Enterprise'ı ağ adına bakmadan yakalar.",
+                "health_wifi": "Wi-Fi güvenliği",
+                "wifi_class_open": "Açık (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Kurumsal (EAP)",
+                "wifi_class_secured": "Kişisel (PSK/SAE)",
+                "wifi_class_unknown": "Bilinmiyor",
+                "wifi_class_na": "Wi-Fi değil",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Kurumsal ağ (EAP)",
+                "toast_pause_enhanced_open": "Enhanced Open ağ algılandı → zapret durduruldu",
+                "toast_pause_wifi_enterprise": "Kurumsal (EAP) ağ algılandı → zapret durduruldu",
+                "row_toggle_hint": "Dokun: zapret'i başlat/durdur",
+                "row_toggle_hint_dnscrypt": "Dokun: dnscrypt'i aç/kapat",
+                "status_disabled": "Kapalı",
+                "status_starting": "Başlatılıyor…",
+                "status_stopping": "Durduruluyor…",
+                "toast_slow": "Arka planda hâlâ çalışıyor…",
+                "toast_dnscrypt_on": "DNS katmanı açıldı",
+                "toast_dnscrypt_off": "DNS katmanı kapatıldı — DNS sistem çözümleyicisinde",
+                "wifi_saved": "Wi-Fi listeleri kaydedildi",
+                "health_check_now": "Şimdi kontrol et",
+                "auto_title": "Strateji otomatiği",
+                "auto_hint": "Bu ağ için en iyi strateji otomatik bulunur. Hiçbiri çalışmazsa yeni bir strateji yazılır.",
+                "auto_run": "En iyi stratejiyi bul",
+                "auto_stop": "Durdur",
+                "auto_best": "Seçilen strateji",
+                "auto_progress": "İlerleme",
+                "auto_state": "Durum",
+                "auto_eta": "Kalan süre",
+                "auto_warn": "Uyarı: tarama uzun sürer (5-20 dakika) ve bu sürede internet zaman zaman kesilebilir. Arayüzü kapatsanız bile arka planda devam eder.",
+                "auto_optimize": "Otomatik iyileştirme",
+                "auto_optimize_desc": "Onarım işe yaramazsa strateji taramasını kendi başlat",
+                "auto_network_watch": "Ağ değişimini izle",
+                "auto_network_watch_desc": "Wi-Fi/mobil geçişinde engelli siteleri test et",
+                "auto_autorestart": "Kendini onar",
+                "auto_autorestart_desc": "Sağlık bozulunca zapret ve dnscrypt yeniden başlatılsın",
+                "engine_title": "Motor",
+                "engine_current": "Geçerli motor",
+                "engine_z2": "Zapret 2 (önerilen)",
+                "engine_legacy": "Eski motor",
+                "engine_hint": "Zapret 2 (nfqws2 + Lua) varsayılandır ve general_z2 stratejisiyle gelir. Eski motor korunur ama gelişmiş modda görünür.",
+                "advanced_title": "Gelişmiş",
+                "advanced_toggle": "Gelişmiş modu göster",
+                "advanced_hint": "Eski (legacy) stratejiler ve deneysel ayarlar görünür olur.",
+                "advanced_badge": "gelişmiş",
+                "recommended": "önerilen",
+                "legacy_badge": "eski",
+                "welcome_title": "Hoş geldiniz",
+                "welcome_body": "zapret Pocket Trio hazır. Bu cihaz ve bu ağ için en uygun stratejiyi şimdi bulalım mı?",
+                "welcome_warn": "Otomatik tarama uzun sürer (5-20 dakika) ve bu sürede internet zaman zaman kesilir. Vazgeçerseniz varsayılan general_z2 ile devam eder.",
+                "welcome_optimize": "Optimize et (uzun sürer)",
+                "welcome_skip": "Varsayılanla devam et",
+                "welcome_hint": "Daha sonra Ayarlar → Strateji otomatiği bölümünden de çalıştırabilirsiniz.",
+                "toast_error": "İşlem başarısız",
+                "toast_saved": "Kaydedildi"
+            },
             ru: {
+                "language_auto": "Авто (язык системы)",
                 "home_title": "zapret",
                 "status_card_title": "Статус",
                 "status_zapret": "zapret",
@@ -1468,6 +1887,7 @@ body.light-theme #error-overlay {
                 "tg_verbose": "Подробное логирование (verbose)",
                 "tg_bufkb": "Буфер, КБ (по умолчанию 256)",
                 "tg_pool_size": "Пул WebSocket-сессий (по умолчанию 4)",
+                "tg_log_max_mb": "Размер лога, МБ",
                 "interface_settings_title": "Интерфейс",
                 "dark_theme": "Темная тема",
                 "language": "Язык",
@@ -1480,9 +1900,120 @@ body.light-theme #error-overlay {
                 "tab_home": "Главная",
                 "tab_editor": "Редактор",
                 "tab_settings": "Настройки",
-                "tab_logs": "Логи"
+                "tab_logs": "Логи",
+                "status_on": "Вкл",
+                "status_off": "Выкл",
+                "status_ok": "Здоров",
+                "status_degraded": "Частично",
+                "status_failed": "Сбой",
+                "status_unknown": "Неизвестно",
+                "status_running": "Работает",
+                "status_stopped": "Остановлено",
+                "refresh": "Обновить",
+                "copy_ok": "Скопировано",
+                "credits_by": "WebUI: Muhammed Ali",
+                "credits_based": "основа: zapret Pocket / sevcator",
+                "protect_title": "Защита от батареи и SGKILL",
+                "protect_hint": "Root-менеджер и движки (nfqws2 + dnscrypt) не будут убиты системой. Отключаются энергосбережение, Doze и лимит дочерних процессов.",
+                "protect_state": "Защита",
+                "protect_root": "Root-менеджер",
+                "protect_protected": "Защищённых процессов",
+                "protect_whitelisted": "Исключения батареи",
+                "protect_apply": "Применить защиту",
+                "health_title": "Мониторинг здоровья",
+                "health_hint": "Движки и интернет проверяются в фоне. При смене сети тестируются заблокированные сайты, при сбое службы перезапускаются.",
+                "health_procs": "Движки",
+                "health_internet": "Интернет",
+                "health_tcp": "Заблокированные сайты (TCP)",
+                "health_udp": "DNS (UDP)",
+                "health_network": "Сеть",
+                "health_iface": "Интерфейс",
+                "health_checked": "Проверено",
+                "health_action": "Последнее действие",
+                "health_pause": "Пауза",
+                "health_fails": "Подряд ошибок",
+                "status_paused": "Пауза",
+                "pause_why_vpn": "Включён VPN",
+                "pause_why_open_wifi": "Открытая Wi-Fi",
+                "pause_why_portal": "Страница входа",
+                "pause_why_manual": "Пауза вручную",
+                "toast_pause_vpn": "Обнаружен VPN → zapret остановлен",
+                "toast_pause_open_wifi": "Открытая Wi-Fi → zapret остановлен",
+                "toast_pause_portal": "Страница входа → zapret остановлен",
+                "toast_resume": "Условие снято → zapret снова запущен",
+                "pause_vpn": "Останавливать при VPN",
+                "pause_vpn_desc": "Держать zapret и dnscrypt выключенными, пока поднят VPN или туннель",
+                "pause_openwifi": "Останавливать в открытой Wi-Fi",
+                "pause_openwifi_desc": "Пауза в сетях без пароля (NONE/OWE) и в списке имён, чтобы открылась страница входа",
+                "pause_portal": "Останавливать на странице входа",
+                "pause_portal_desc": "Пауза, когда обнаружен портал авторизации",
+                "pause_enterprise": "Останавливать в WPA-Enterprise",
+                "pause_enterprise_desc": "Выключать zapret в корпоративных сетях EAP/802.1X (по умолчанию включено)",
+                "wifi_title": "Wi-Fi сети",
+                "wifi_open_list": "Дополнительно останавливать в сетях",
+                "wifi_open_list_desc": "Если протокол (NONE / OWE / Enterprise) не определяется, добавьте имя сюда. Один фрагмент в строке, без учёта регистра, # — комментарий.",
+                "wifi_keep_list": "Никогда не останавливать в сетях",
+                "wifi_keep_list_desc": "В этих сетях zapret всегда включён — отменяет и правило протокола, и список выше.",
+                "wifi_save": "Сохранить списки Wi-Fi",
+                "wifi_detect_hint": "Определение по протоколу ловит открытые (NONE), Enhanced Open (OWE) и корпоративные (EAP) сети независимо от имени.",
+                "health_wifi": "Безопасность Wi-Fi",
+                "wifi_class_open": "Открытая (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Корпоративная (EAP)",
+                "wifi_class_secured": "Личная (PSK/SAE)",
+                "wifi_class_unknown": "Неизвестно",
+                "wifi_class_na": "Не Wi-Fi",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Корпоративная сеть (EAP)",
+                "toast_pause_enhanced_open": "Сеть Enhanced Open → zapret остановлен",
+                "toast_pause_wifi_enterprise": "Корпоративная сеть (EAP) → zapret остановлен",
+                "row_toggle_hint": "Нажмите: запустить/остановить zapret",
+                "row_toggle_hint_dnscrypt": "Нажмите: включить/выключить dnscrypt",
+                "status_disabled": "Выкл",
+                "status_starting": "Запуск…",
+                "status_stopping": "Остановка…",
+                "toast_slow": "Ещё выполняется в фоне…",
+                "toast_dnscrypt_on": "DNS-часть включена",
+                "toast_dnscrypt_off": "DNS-часть выключена — DNS идёт через системный резолвер",
+                "wifi_saved": "Списки Wi-Fi сохранены",
+                "health_check_now": "Проверить сейчас",
+                "auto_title": "Автопилот стратегий",
+                "auto_hint": "Для этой сети автоматически подбирается лучшая стратегия. Если ничего не работает — стратегия будет написана заново.",
+                "auto_run": "Найти лучшую стратегию",
+                "auto_stop": "Остановить",
+                "auto_best": "Выбранная стратегия",
+                "auto_progress": "Прогресс",
+                "auto_state": "Состояние",
+                "auto_eta": "Осталось",
+                "auto_warn": "Внимание: сканирование долгое (5–20 минут), интернет может периодически пропадать. Оно продолжится в фоне, даже если закрыть интерфейс.",
+                "auto_optimize": "Автооптимизация",
+                "auto_optimize_desc": "Запускать подбор стратегии, если восстановление не помогло",
+                "auto_network_watch": "Следить за сетью",
+                "auto_network_watch_desc": "Тестировать сайты при переключении Wi-Fi/мобильной сети",
+                "auto_autorestart": "Самовосстановление",
+                "auto_autorestart_desc": "Перезапускать zapret и dnscrypt при ухудшении здоровья",
+                "engine_title": "Движок",
+                "engine_current": "Текущий движок",
+                "engine_z2": "Zapret 2 (рекомендуется)",
+                "engine_legacy": "Старый движок",
+                "engine_hint": "Zapret 2 (nfqws2 + Lua) используется по умолчанию вместе со стратегией general_z2. Старый движок сохранён, но скрыт в расширенном режиме.",
+                "advanced_title": "Расширенные",
+                "advanced_toggle": "Показать расширенный режим",
+                "advanced_hint": "Появятся старые (legacy) стратегии и экспериментальные настройки.",
+                "advanced_badge": "расшир.",
+                "recommended": "рекомендуется",
+                "legacy_badge": "legacy",
+                "welcome_title": "Добро пожаловать",
+                "welcome_body": "zapret Pocket Trio установлен. Подобрать оптимальную стратегию для этого устройства и сети сейчас?",
+                "welcome_warn": "Автоматическое сканирование долгое (5–20 минут), интернет может периодически пропадать. Если откажетесь — останется стратегия по умолчанию general_z2.",
+                "welcome_optimize": "Оптимизировать (долго)",
+                "welcome_skip": "Оставить по умолчанию",
+                "welcome_hint": "Позже можно запустить из Настройки → Автопилот стратегий.",
+                "toast_error": "Не удалось",
+                "toast_saved": "Сохранено"
             },
             en: {
+                "language_auto": "Auto (system language)",
                 "home_title": "zapret",
                 "status_card_title": "Status",
                 "status_zapret": "zapret",
@@ -1503,15 +2034,15 @@ body.light-theme #error-overlay {
                 "btn_clear_title": "Clear list",
                 "btn_save": "Save",
                 "settings_title": "Settings",
-                "module_settings_title": "Module Parameters",
+                "module_settings_title": "Module settings",
                 "bypass_calls": "Enable bypass calls",
                 "debug_logging": "Debug logging",
                 "update_lists": "Update lists",
-                "test_title": "Test strategies",
+                "test_title": "Strategy test",
                 "test_current": "Test current strategy",
                 "test_all": "Test all strategies (slow)",
                 "test_running": "Testing...",
-                "test_open": "Test strategies",
+                "test_open": "Strategy test",
                 "select_all": "Select all",
                 "deselect_all": "Deselect all",
                 "btn_run": "Run",
@@ -1520,46 +2051,46 @@ body.light-theme #error-overlay {
                 "test_in_progress": "testing",
                 "test_show_log": "Show log",
                 "test_hide_log": "Hide log",
-                "editor_active": "Active lists (auto-updated): domains {g}, IP ranges {i}, exclusions {ex}. Below are your personal additions.",
+                "editor_active": "Active lists (auto-updated): domains {g}, IP ranges {i}, exclusions {ex}. Below are your own additions.",
                 "import_strategy": "Import strategy",
-                "import_strategy_placeholder": "Paste link",
+                "import_strategy_placeholder": "Paste a link",
                 "import_strategy_confirm": "Import",
                 "btn_cancel": "Cancel",
                 "active_strategy": "Strategy",
                 "ipset_filter": "IP filter mode",
-                "ipset_filter_none": "Disabled",
+                "ipset_filter_none": "Off",
                 "ipset_filter_loaded": "Loaded only",
-                "ipset_filter_any": "All from list",
-                "interface_only": "Interfaces only (comma-separated)",
+                "ipset_filter_any": "Everything in the list",
+                "interface_only": "Interfaces only (comma separated)",
                 "engine_label": "Engine",
-                "custom_links_title": "Custom Links",
-                "list_general_link": "General domain list link",
-                "ipset_link": "IP list (ipset) link",
-                "cloaking_rules_link": "Cloaking Rules Link",
-                "blocked_names_link": "Blocked Names Link",
-                "blocked_ips_link": "Blocked IPs Link",
-                "note_restart": "Restart the service after changing settings",
+                "custom_links_title": "Custom sources",
+                "list_general_link": "Domain list URL",
+                "ipset_link": "IP (ipset) list URL",
+                "cloaking_rules_link": "Cloaking Rules URL",
+                "blocked_names_link": "Blocked Names URL",
+                "blocked_ips_link": "Blocked IPs URL",
+                "note_restart": "Restart the service after changing settings.",
                 "telegram_bypass_title": "tg-ws-proxy",
                 "telegram_bypass_enable": "Enable",
                 "telegram_bypass_proxy_status": "Proxy status",
                 "telegram_bypass_port": "Port",
                 "telegram_bypass_secret": "Secret",
                 "telegram_bypass_copy": "Copy proxy",
-                "tg_dc_title": "Telegram Datacenters (DC → IP)",
+                "tg_dc_title": "Telegram datacenters (DC → IP)",
                 "tg_dc_hint": "One rule per line, format: number:IP",
                 "tg_cfproxy_enable": "Enable CF proxy",
                 "tg_cfproxy_domain": "Custom domain",
                 "tg_cfworker_domain": "Cloudflare Worker domain",
-                "tg_perf_title": "Logs & Performance",
+                "tg_perf_title": "Logs & performance",
                 "tg_verbose": "Verbose logging",
                 "tg_bufkb": "Buffer, KB (default 256)",
-                "tg_pool_size": "WebSocket session pool (default 4)",
-                "tg_log_max_mb": "Max log size, MB (default 5)",
+                "tg_pool_size": "WebSocket pool (default 4)",
+                "tg_log_max_mb": "Log size, MB",
                 "interface_settings_title": "Interface",
-                "dark_theme": "Dark Theme",
+                "dark_theme": "Dark theme",
                 "language": "Language",
                 "logs_title": "Logs",
-                "copy_log_title": "Copy Log",
+                "copy_log_title": "Copy log",
                 "logs_empty": "Empty",
                 "logs_disabled": "Disabled",
                 "logs_hint_debug": "Logs are written only while debug logging is enabled",
@@ -1567,7 +2098,117 @@ body.light-theme #error-overlay {
                 "tab_home": "Home",
                 "tab_editor": "Editor",
                 "tab_settings": "Settings",
-                "tab_logs": "Logs"
+                "tab_logs": "Logs",
+                "status_on": "On",
+                "status_off": "Off",
+                "status_ok": "Healthy",
+                "status_degraded": "Degraded",
+                "status_failed": "Failing",
+                "status_unknown": "Unknown",
+                "status_running": "Running",
+                "status_stopped": "Stopped",
+                "refresh": "Refresh",
+                "copy_ok": "Copied",
+                "credits_by": "WebUI: Muhammed Ali",
+                "credits_based": "based on zapret Pocket / sevcator",
+                "protect_title": "Battery & SGKILL protection",
+                "protect_hint": "The root manager and the engines (nfqws2 + dnscrypt) are kept alive. Battery optimisation, Doze and the child-process limit are disabled.",
+                "protect_state": "Guard",
+                "protect_root": "Root manager",
+                "protect_protected": "Protected processes",
+                "protect_whitelisted": "Battery exemptions",
+                "protect_apply": "Apply protection",
+                "health_title": "Health monitor",
+                "health_hint": "Engines and internet are checked in the background. On a network change the blocked sites are probed, and the services are restarted if they fail.",
+                "health_procs": "Engines",
+                "health_internet": "Internet",
+                "health_tcp": "Blocked sites (TCP)",
+                "health_udp": "DNS (UDP)",
+                "health_network": "Network",
+                "health_iface": "Interface",
+                "health_checked": "Last check",
+                "health_action": "Last action",
+                "health_pause": "Suspended",
+                "health_fails": "Consecutive failures",
+                "status_paused": "Paused",
+                "pause_why_vpn": "VPN is up",
+                "pause_why_open_wifi": "Open Wi-Fi",
+                "pause_why_portal": "Captive portal",
+                "pause_why_manual": "Paused manually",
+                "toast_pause_vpn": "VPN detected → zapret stopped",
+                "toast_pause_open_wifi": "Open Wi-Fi detected → zapret stopped",
+                "toast_pause_portal": "Captive portal detected → zapret stopped",
+                "toast_resume": "Condition cleared → zapret started again",
+                "pause_vpn": "Stop while a VPN is up",
+                "pause_vpn_desc": "Keep zapret and dnscrypt off while a VPN or tunnel is up",
+                "pause_openwifi": "Stop on open Wi-Fi",
+                "pause_openwifi_desc": "Pause on unsecured (NONE/OWE) networks and on the listed names so the login page can open",
+                "pause_portal": "Stop on a captive portal",
+                "pause_portal_desc": "Pause when a hotel/café login page is detected",
+                "pause_enterprise": "Stop on WPA-Enterprise",
+                "pause_enterprise_desc": "Turn zapret off on EAP/802.1X corporate networks (on by default)",
+                "wifi_title": "Wi-Fi networks",
+                "wifi_open_list": "Also suspend on these networks",
+                "wifi_open_list_desc": "If the protocol (NONE / OWE / Enterprise) cannot be detected, add the name here. One fragment per line, case-insensitive, # comments.",
+                "wifi_keep_list": "Never suspend on these networks",
+                "wifi_keep_list_desc": "Zapret always stays on here — overrides both the protocol rule and the list above.",
+                "wifi_save": "Save Wi-Fi lists",
+                "wifi_detect_hint": "Protocol detection catches open (NONE), Enhanced Open (OWE) and WPA-Enterprise networks without looking at the name.",
+                "health_wifi": "Wi-Fi security",
+                "wifi_class_open": "Open (NONE)",
+                "wifi_class_owe": "Enhanced Open (OWE)",
+                "wifi_class_enterprise": "Enterprise (EAP)",
+                "wifi_class_secured": "Personal (PSK/SAE)",
+                "wifi_class_unknown": "Unknown",
+                "wifi_class_na": "Not Wi-Fi",
+                "pause_why_enhanced_open": "Enhanced Open (OWE)",
+                "pause_why_wifi_enterprise": "Enterprise network (EAP)",
+                "toast_pause_enhanced_open": "Enhanced Open network → zapret stopped",
+                "toast_pause_wifi_enterprise": "Enterprise (EAP) network → zapret stopped",
+                "row_toggle_hint": "Tap to start/stop zapret",
+                "row_toggle_hint_dnscrypt": "Tap to switch dnscrypt",
+                "status_disabled": "Off",
+                "status_starting": "Starting…",
+                "status_stopping": "Stopping…",
+                "toast_slow": "Still working in the background…",
+                "toast_dnscrypt_on": "DNS half enabled",
+                "toast_dnscrypt_off": "DNS half disabled — DNS uses the system resolver",
+                "wifi_saved": "Wi-Fi lists saved",
+                "health_check_now": "Check now",
+                "auto_title": "Strategy autopilot",
+                "auto_hint": "The best strategy for this network is found automatically. If none works, a new strategy is written.",
+                "auto_run": "Find the best strategy",
+                "auto_stop": "Stop",
+                "auto_best": "Selected strategy",
+                "auto_progress": "Progress",
+                "auto_state": "State",
+                "auto_eta": "Remaining",
+                "auto_warn": "Warning: the scan is slow (5–20 min) and the internet may drop occasionally. It keeps running in the background even if you close the UI.",
+                "auto_optimize": "Auto-optimise",
+                "auto_optimize_desc": "Run the strategy scan by itself when recovery fails",
+                "auto_network_watch": "Watch network changes",
+                "auto_network_watch_desc": "Probe blocked sites when switching Wi-Fi/mobile",
+                "auto_autorestart": "Self-heal",
+                "auto_autorestart_desc": "Restart zapret and dnscrypt when health degrades",
+                "engine_title": "Engine",
+                "engine_current": "Current engine",
+                "engine_z2": "Zapret 2 (recommended)",
+                "engine_legacy": "Legacy engine",
+                "engine_hint": "Zapret 2 (nfqws2 + Lua) is the default and ships with the general_z2 strategy. The legacy engine is kept, but lives in the advanced mode.",
+                "advanced_title": "Advanced",
+                "advanced_toggle": "Show advanced mode",
+                "advanced_hint": "Legacy strategies and experimental settings become visible.",
+                "advanced_badge": "advanced",
+                "recommended": "recommended",
+                "legacy_badge": "legacy",
+                "welcome_title": "Welcome",
+                "welcome_body": "zapret Pocket Trio is ready. Shall we find the best strategy for this device and network now?",
+                "welcome_warn": "The automatic scan is slow (5–20 min) and the internet may drop while it runs. If you skip it, the default general_z2 strategy stays active.",
+                "welcome_optimize": "Optimise now (slow)",
+                "welcome_skip": "Keep the default",
+                "welcome_hint": "You can run it later from Settings → Strategy autopilot.",
+                "toast_error": "Action failed",
+                "toast_saved": "Saved"
             }
         };
         const countLines = (text) => {
@@ -1630,12 +2271,14 @@ body.light-theme #error-overlay {
                     });
                 };
                 const loadLanguage = async (lang) => {
+                    const resolved = ['tr', 'ru', 'en'].includes(lang) ? lang : 'en';
                     try {
-                        langData = LANG_DATA[lang] || LANG_DATA['ru'];
+                        langData = LANG_DATA[resolved] || LANG_DATA['en'];
+                        document.documentElement.lang = resolved;
                         applyLanguage();
                     } catch (e) {
                         console.error("Failed to load language:", e);
-                        langData = LANG_DATA['ru'];
+                        langData = LANG_DATA['en'];
                         applyLanguage();
                     }
                 };
@@ -1673,6 +2316,13 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const CLI = `${MODPATH}/system/bin/zapret`;
                 const statusNfqws = document.getElementById('status-nfqws');
                 const statusDnscrypt = document.getElementById('status-dnscrypt');
+                const rowZapret = document.getElementById('row-zapret');
+                const rowDnscrypt = document.getElementById('row-dnscrypt');
+                const togglePauseEnterprise = document.getElementById('toggle-pause-enterprise');
+                const wifiOpenList = document.getElementById('wifi-open-list');
+                const wifiKeepList = document.getElementById('wifi-keep-list');
+                const btnWifiSave = document.getElementById('btn-wifi-save');
+                const healthWifiEl = document.getElementById('health-wifi');
                 const btnPrimary = document.getElementById('btn-primary');
                 const btnPrimaryIcon = document.getElementById('btn-primary-icon');
                 const btnPrimaryText = document.getElementById('btn-primary-text');
@@ -1703,7 +2353,45 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const btnCopyLogzapret = document.getElementById('btn-copy-log-zapret');
                 const btnCopyLogDnscrypt = document.getElementById('btn-copy-log-dnscrypt');
                 const languageSelect = document.getElementById('language-select');
+                // v75 supervision UI
+                const guardPill = document.getElementById('guard-pill');
+                const guardRoot = document.getElementById('guard-root');
+                const guardWhitelisted = document.getElementById('guard-whitelisted');
+                const guardProtected = document.getElementById('guard-protected');
+                const btnGuardApply = document.getElementById('btn-guard-apply');
+                const healthPill = document.getElementById('health-pill');
+                const healthProcs = document.getElementById('health-procs');
+                const healthInternet = document.getElementById('health-internet');
+                const healthTcp = document.getElementById('health-tcp');
+                const healthUdp = document.getElementById('health-udp');
+                const healthNetwork = document.getElementById('health-network');
+                const healthAction = document.getElementById('health-action');
+                const healthPause = document.getElementById('health-pause');
+                const healthChecked = document.getElementById('health-checked');
+                const btnHealthCheck = document.getElementById('btn-health-check');
+                const autoPill = document.getElementById('auto-pill');
+                const autoBar = document.getElementById('auto-bar');
+                const autoStateEl = document.getElementById('auto-state');
+                const autoProgressEl = document.getElementById('auto-progress');
+                const autoBestEl = document.getElementById('auto-best');
+                const btnAutoRun = document.getElementById('btn-auto-run');
+                const btnAutoStop = document.getElementById('btn-auto-stop');
+                const engineCurrent = document.getElementById('engine-current');
+                const btnEngineZ2 = document.getElementById('btn-engine-z2');
+                const btnEngineLegacy = document.getElementById('btn-engine-legacy');
+                const toggleAutoOptimize = document.getElementById('toggle-auto-optimize');
+                const togglePauseVpn = document.getElementById('toggle-pause-vpn');
+                const togglePauseOpenWifi = document.getElementById('toggle-pause-openwifi');
+                const togglePausePortal = document.getElementById('toggle-pause-portal');
+                const toggleNetworkWatch = document.getElementById('toggle-network-watch');
+                const toggleAutorestart = document.getElementById('toggle-autorestart');
+                const toggleAdvanced = document.getElementById('toggle-advanced');
+                const welcomeOverlay = document.getElementById('welcome-overlay');
+                const welcomeOptimize = document.getElementById('welcome-optimize');
+                const welcomeSkip = document.getElementById('welcome-skip');
+                const toastEl = document.getElementById('toast');
                 const moduleVersionEl = document.getElementById('module-version');
+                const homeStrategyEl = document.getElementById('home-strategy');
                 const sevcatorLink = document.getElementById('sevcator-link');
                 const importModalOverlay = document.getElementById('import-modal-overlay');
                 const importUrlInput = document.getElementById('import-url-input');
@@ -1733,16 +2421,33 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 Object.keys(fileContents).forEach(path => {
                     isDirty[path] = false;
                 });
-                const updateStatusIndicator = (element, status) => {
+                // v77: a status row is also a switch, so it has two extra looks:
+                // "pending" while the change is in flight (pulsing dot, not
+                // clickable) and "disabled" for the switched-off DNS half.
+                const updateStatusIndicator = (element, status, opts) => {
+                    if (!element) return;
                     const textEl = element.querySelector('.text');
+                    const o = opts || {};
+                    element.classList.remove('pending', 'disabled');
+                    if (o.pending) {
+                        element.classList.add('pending');
+                        if (textEl) textEl.textContent = o.label || '…';
+                        return;
+                    }
+                    if (o.disabled) {
+                        element.classList.remove('running');
+                        element.classList.add('disabled', 'stopped');
+                        if (textEl) textEl.textContent = o.label || (langData.status_disabled || 'Off');
+                        return;
+                    }
                     if (status === 'Running') {
                         element.classList.add('running');
                         element.classList.remove('stopped');
-                        if (textEl) textEl.textContent = 'Running';
+                        if (textEl) textEl.textContent = langData.status_running || 'Running';
                     } else {
                         element.classList.add('stopped');
                         element.classList.remove('running');
-                        if (textEl) textEl.textContent = 'Stopped';
+                        if (textEl) textEl.textContent = langData.status_stopped || 'Stopped';
                     }
                 };
                 const run = async (command) => {
@@ -1793,7 +2498,8 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 // root-shell spawns — this is the bulk of the polling cost. Newline is
                 // used as the separator because config values are single-line and \n is
                 // the only printf escape guaranteed across toybox/mksh on Android.
-                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass'];
+                const CFG_KEYS = ['current-strategy', 'bypass-calls', 'debug', 'ipset-filter', 'ipset-link', 'list-general-link', 'dnscrypt-cloaking-rules-link', 'dnscrypt-blocked-names-link', 'dnscrypt-blocked-ips-link', 'interface-only', 'telegram-bypass', 'auto-optimize', 'network-watch', 'health-autorestart', 'pause-vpn', 'pause-open-wifi', 'pause-wifi-enterprise', 'pause-captive-portal', 'dnscrypt', 'advanced-ui'];
+                const T = (key, fallback) => langData[key] || fallback || key;
                 const readState = async () => {
                     const reads = CFG_KEYS.map(k => `printf '%s=%s\\n' '${k}' "$(cat ${MODPATH}/config/${k} 2>/dev/null)"`);
                     reads.push(`printf 'nfqws=%s\\n' "$({ pgrep -x nfqws || pgrep -x nfqws2; } >/dev/null 2>&1 && echo 1 || echo 0)"`);
@@ -1817,12 +2523,22 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     });
                     return map;
                 };
-                const applyState = (st) => {
-                    const nfqwsRunning = st.nfqws === '1';
-                    const dnscryptRunning = st.dnscrypt === '1';
-                    updateStatusIndicator(statusNfqws, nfqwsRunning ? 'Running' : 'Stopped');
-                    updateStatusIndicator(statusDnscrypt, dnscryptRunning ? 'Running' : 'Stopped');
-                    if (nfqwsRunning) {
+                // ── v77: safe, fast switches ───────────────────────────────
+                // Every start/stop goes through one runner: it takes a lock (no
+                // double taps, no mirror-image commands), shows the target state
+                // immediately, and only clears the lock once the shell command is
+                // really done or the poll timed out. A failure always lands back
+                // in a truthful state instead of leaving the UI spinning.
+                let serviceBusy = false;
+                let dnscryptBusy = false;
+                let zapretRunning = false;
+                let dnscryptSwitchOn = true;
+
+                const setRowBusy = (row, busy) => { if (row) row.classList.toggle('busy', busy); };
+
+                const setPrimaryForRunning = (running) => {
+                    if (!btnPrimary || !btnPrimaryIcon || !btnPrimaryText) return;
+                    if (running) {
                         btnPrimaryIcon.innerHTML = '<path d="M6 6h12v12H6z"></path>';
                         btnPrimaryText.textContent = langData.btn_stop || 'Stop';
                         btnPrimary.dataset.action = 'stop';
@@ -1831,9 +2547,106 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         btnPrimaryText.textContent = langData.btn_start || 'Start';
                         btnPrimary.dataset.action = 'start';
                     }
-                    // Restart only makes sense while the service runs (i.e. when the
-                    // primary button shows "Stop"); disable it when stopped.
-                    btnRestart.disabled = !nfqwsRunning;
+                    // Restart only makes sense while the service runs.
+                    if (btnRestart) btnRestart.disabled = !running || serviceBusy;
+                };
+
+                const setSwitchLabels = () => {
+                    if (rowZapret) rowZapret.title = T('row_toggle_hint', 'Tap to start/stop zapret');
+                    if (rowDnscrypt) {
+                        rowDnscrypt.title = dnscryptSwitchOn
+                            ? T('row_toggle_hint_dnscrypt', 'Tap to switch dnscrypt')
+                            : `${T('row_toggle_hint_dnscrypt', 'Tap to switch dnscrypt')} (+${T('status_disabled', 'Off')})`;
+                    }
+                };
+
+                // Poll nfqws quickly (300 ms) — the CLI is detached, so this is the
+                // only thing standing between the tap and the real state.
+                const waitForZapretFast = async (wantRunning, timeout) => {
+                    const started = Date.now();
+                    while (Date.now() - started < (timeout || 15000)) {
+                        const running = (await run('{ pgrep -x nfqws || pgrep -x nfqws2; } >/dev/null 2>&1 && echo 1 || echo 0')) === '1';
+                        if (running === wantRunning) return true;
+                        await new Promise(res => setTimeout(res, 300));
+                    }
+                    return false;
+                };
+
+                const applyServiceState = async (wantRun) => {
+                    if (serviceBusy) return;
+                    serviceBusy = true;
+                    setRowBusy(rowZapret, true);
+                    setRowBusy(rowDnscrypt, true);
+                    if (btnPrimary) btnPrimary.disabled = true;
+                    if (btnRestart) btnRestart.disabled = true;
+                    updateStatusIndicator(statusNfqws, '', {
+                        pending: true,
+                        label: wantRun ? T('status_starting', 'Starting…') : T('status_stopping', 'Stopping…')
+                    });
+                    try {
+                        await launchDetached(`sh ${CLI} ${wantRun ? 'start' : 'stop'}`);
+                        const ok = await waitForZapretFast(wantRun, wantRun ? 15000 : 9000);
+                        if (!ok) {
+                            // Not an error: a first start does a lot of setup. Say so
+                            // instead of pretending it failed.
+                            showToast(T('toast_slow', 'Still working in the background…'));
+                        }
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        serviceBusy = false;
+                        setRowBusy(rowZapret, false);
+                        setRowBusy(rowDnscrypt, false);
+                        if (btnPrimary) btnPrimary.disabled = false;
+                        await fetchState();
+                        await fetchSupervision();
+                    }
+                };
+
+                const toggleDnscrypt = async () => {
+                    if (dnscryptBusy || serviceBusy) return;
+                    dnscryptBusy = true;
+                    setRowBusy(rowDnscrypt, true);
+                    const turningOn = !dnscryptSwitchOn;
+                    updateStatusIndicator(statusDnscrypt, '', {
+                        pending: true,
+                        label: turningOn ? T('status_starting', 'Starting…') : T('status_stopping', 'Stopping…')
+                    });
+                    try {
+                        await run(`sh ${CLI} dnscrypt ${turningOn ? 'on' : 'off'}`);
+                        showToast(turningOn
+                            ? T('toast_dnscrypt_on', 'DNS half enabled')
+                            : T('toast_dnscrypt_off', 'DNS half disabled — DNS uses the system resolver'));
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        dnscryptBusy = false;
+                        setRowBusy(rowDnscrypt, false);
+                        await fetchState();
+                    }
+                };
+
+                const applyState = (st) => {
+                    const nfqwsRunning = st.nfqws === '1';
+                    const dnscryptRunning = st.dnscrypt === '1';
+                    zapretRunning = nfqwsRunning;
+                    dnscryptSwitchOn = st.dnscrypt !== '0';
+                    // A poll that lands mid-change must not fight the optimistic
+                    // state the switch already shows.
+                    if (!serviceBusy) {
+                        updateStatusIndicator(statusNfqws, nfqwsRunning ? 'Running' : 'Stopped');
+                        setPrimaryForRunning(nfqwsRunning);
+                    }
+                    if (!dnscryptBusy) {
+                        if (dnscryptSwitchOn) {
+                            updateStatusIndicator(statusDnscrypt, dnscryptRunning ? 'Running' : 'Stopped');
+                        } else {
+                            updateStatusIndicator(statusDnscrypt, '', { disabled: true });
+                        }
+                    }
+                    setSwitchLabels();
                     if (engineInfo) {
                         const eng = st.engine === '2' ? '2 (nfqws2)' : '1 (nfqws)';
                         engineInfo.textContent = `${langData.engine_label || 'Engine'}: zapret${eng}`;
@@ -1855,6 +2668,23 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     setIfNotFocused(inputTgBufkb, st['tg-bufkb']);
                     setIfNotFocused(inputTgPoolSize, st['tg-pool-size']);
                     selectIpsetFilter.value = ['none', 'loaded', 'any'].includes(st['ipset-filter']) ? st['ipset-filter'] : 'none';
+                    // v75 supervision toggles (defaults match ensure_default_config)
+                    toggleAutoOptimize.checked = st['auto-optimize'] !== '0';
+                    toggleNetworkWatch.checked = st['network-watch'] !== '0';
+                    // Absent file = default on (ensure_default_config seeds "1").
+                    if (togglePauseVpn) togglePauseVpn.checked = st['pause-vpn'] !== '0';
+                    if (togglePauseOpenWifi) togglePauseOpenWifi.checked = st['pause-open-wifi'] !== '0';
+                    if (togglePausePortal) togglePausePortal.checked = st['pause-captive-portal'] !== '0';
+                    if (togglePauseEnterprise) togglePauseEnterprise.checked = st['pause-wifi-enterprise'] !== '0';
+                    toggleAutorestart.checked = st['health-autorestart'] !== '0';
+                    if (st['advanced-ui'] !== undefined) {
+                        const cfgAdv = st['advanced-ui'] === '1';
+                        if (cfgAdv !== advancedMode) setAdvancedMode(cfgAdv, false);
+                    }
+                    if (engineCurrent) {
+                        const engLabel = st.engine === '2' ? (langData.engine_z2 || 'Zapret 2') : (langData.engine_legacy || 'Legacy');
+                        engineCurrent.textContent = `zapret${st.engine || '1'} — ${engLabel}`;
+                    }
                     setIfNotFocused(inputListGeneral, st['list-general-link']);
                     setIfNotFocused(inputIpsetLink, st['ipset-link']);
                     setIfNotFocused(inputCloakingRules, st['dnscrypt-cloaking-rules-link']);
@@ -1862,6 +2692,10 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                     setIfNotFocused(inputBlockedIps, st['dnscrypt-blocked-ips-link']);
                     setIfNotFocused(inputInterfaceOnly, st['interface-only']);
                     if (st.version) moduleVersionEl.textContent = `v${st.version.replace(/^v/, '')}`;
+                    if (homeStrategyEl) {
+                        const strat = st['current-strategy'] || currentStrategyName || '';
+                        homeStrategyEl.textContent = strat ? `${strat} · zapret${st.engine || '1'}` : '';
+                    }
                     const statusCard = statusNfqws.closest('.card');
                     statusCard.classList.toggle('all-running', nfqwsRunning && dnscryptRunning);
                     currentStrategyName = st['current-strategy'] || currentStrategyName;
@@ -1873,19 +2707,44 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         console.error(`State load error: ${e.message}`);
                     }
                 };
+                // v75: zapret2 strategies are the primary set; legacy (ZAPRET=1)
+                // strategies are only listed in advanced mode, and a strategy that
+                // was picked earlier is always shown so the select never lies.
                 const fetchStrategies = async () => {
                     try {
-                        const raw = await run(`ls ${MODPATH}/strategy 2>/dev/null | grep '\\.sh$' | grep -vE '^(zapret|make-unkillable)\\.sh$' | sed 's/\\.sh$//' | sort`);
+                        const rawZ2 = await run(`grep -l '^ZAPRET=2' ${MODPATH}/strategy/*.sh 2>/dev/null | sed 's#.*/##;s#\\.sh$##' | sort || true`);
+                        const rawAll = await run(`ls ${MODPATH}/strategy 2>/dev/null | grep '\\.sh$' | grep -vE '^(zapret|make-unkillable)\\.sh$' | sed 's/\\.sh$//' | sort`);
+                        const z2 = new Set(rawZ2.split('\n').map(v => v.trim()).filter(Boolean));
                         const selected = currentStrategyName || strategySelect.value;
-                        strategySelect.innerHTML = '';
-                        raw.split('\n').forEach(name => {
+                        const z2names = [];
+                        const legacynames = [];
+                        rawAll.split('\n').map(v => v.trim()).forEach(name => {
                             if (!name) return;
+                            if (z2.has(name)) z2names.push(name); else legacynames.push(name);
+                        });
+                        strategySelect.innerHTML = '';
+                        const addOption = (name) => {
                             const option = document.createElement('option');
                             option.value = name;
                             option.textContent = name;
+                            if (z2.has(name)) {
+                                const b = document.createElement('span');
+                                b.className = 'badge';
+                                b.textContent = 'z2';
+                                option.dataset.engine = '2';
+                            }
                             if (name === selected) option.selected = true;
                             strategySelect.appendChild(option);
-                        });
+                        };
+                        // If no zapret2 strategy is installed (older module build),
+                        // fall back to showing everything rather than an empty list.
+                        if (z2names.length === 0) {
+                            legacynames.forEach(addOption);
+                        } else {
+                            z2names.forEach(addOption);
+                            const showLegacy = advancedMode || (selected && !z2.has(selected));
+                            if (showLegacy) legacynames.forEach(addOption);
+                        }
                     } catch (e) {
                         console.error(`Strategy list error: ${e.message}`);
                     }
@@ -1938,10 +2797,410 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         console.error(`Log load error: ${e.message}`);
                     }
                 };
+                // ── v75: supervision (guard / health / autopilot) ──────────────
+                // All three daemons publish key=value state files. Reading them in
+                // one shell call keeps the 10s poll to a single root fork.
+                // Advanced mode is stored in config/advanced-ui (single source of
+                // truth: the CLI reads the same key), not in localStorage.
+                let advancedMode = false;
+                let supervisionState = { guard: {}, health: {}, auto: {}, info: {} };
+
+                const showToast = (msg) => {
+                    if (!toastEl) return;
+                    toastEl.textContent = msg;
+                    toastEl.classList.add('show');
+                    clearTimeout(showToast._t);
+                    showToast._t = setTimeout(() => toastEl.classList.remove('show'), 2800);
+                };
+
+                const parseKv = (text) => {
+                    const out = {};
+                    (text || '').split('\n').forEach(line => {
+                        const i = line.indexOf('=');
+                        if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+                    });
+                    return out;
+                };
+
+                const readSupervision = async () => {
+                    const cmd = [
+                        `echo '#section guard'; cat ${MODPATH}/.service/state/guard 2>/dev/null`,
+                        `echo '#section health'; cat ${MODPATH}/.service/state/health 2>/dev/null`,
+                        `echo '#section auto'; cat ${MODPATH}/.service/state/autopilot 2>/dev/null`,
+                        `echo '#section info'; sh ${CLI} info 2>/dev/null`
+                    ].join('; ');
+                    const text = await run(cmd);
+                    const sections = { guard: {}, health: {}, auto: {}, info: {} };
+                    let cur = null;
+                    text.split('\n').forEach(line => {
+                        const m = line.match(/^#section\s+(\w+)\s*$/);
+                        if (m) { cur = m[1]; if (!sections[cur]) sections[cur] = {}; return; }
+                        if (!cur) return;
+                        const i = line.indexOf('=');
+                        if (i > 0) sections[cur][line.slice(0, i).trim()] = line.slice(i + 1).trim();
+                    });
+                    return sections;
+                };
+
+                const setPill = (el, kind, text) => {
+                    if (!el) return;
+                    el.className = 'pill ' + kind;
+                    el.textContent = text;
+                };
+
+                const shortList = (value) => {
+                    if (!value) return '—';
+                    const items = value.split(/[,\s]+/).filter(Boolean);
+                    if (items.length <= 2) return items.join(', ');
+                    return items.slice(0, 2).join(', ') + ` +${items.length - 2}`;
+                };
+
+                const okPill = (value) => (value === 'ok' ? ['ok', T('status_ok', 'Healthy')]
+                    : value === 'skip' ? ['idle', T('status_unknown', 'Unknown')]
+                    : ['bad', T('status_failed', 'Failing')]);
+
+                // Map the watchdog's pause reasons to human text. Kept in one
+                // place so the toast, the pill and the health card agree.
+                const wifiClassText = (value) => {
+                    switch (value) {
+                        case 'open': return T('wifi_class_open', 'Open (NONE)');
+                        case 'owe': return T('wifi_class_owe', 'Enhanced Open (OWE)');
+                        case 'enterprise': return T('wifi_class_enterprise', 'Enterprise (EAP)');
+                        case 'secured': return T('wifi_class_secured', 'Personal (PSK/SAE)');
+                        case 'unknown': return T('wifi_class_unknown', 'Unknown');
+                        default: return T('wifi_class_na', 'Not Wi-Fi');
+                    }
+                };
+
+                const pauseText = (reason) => {
+                    switch (reason) {
+                        case 'vpn': return T('pause_why_vpn', 'VPN is up');
+                        case 'open-wifi': return T('pause_why_open_wifi', 'Open Wi-Fi');
+                        case 'enhanced-open': return T('pause_why_enhanced_open', 'Enhanced Open (OWE)');
+                        case 'wifi-enterprise': return T('pause_why_wifi_enterprise', 'Enterprise network (EAP)');
+                        case 'portal': return T('pause_why_portal', 'Captive portal');
+                        case 'manual': return T('pause_why_manual', 'Paused manually');
+                        default: return '';
+                    }
+                };
+                // Last reason we told the user about. `null` means "first paint":
+                // the UI must not fire a toast just because it was opened while
+                // the payload happened to be paused.
+                let lastPauseReason = null;
+
+                const applySupervision = (st) => {
+                    const g = st.guard || {};
+                    const h = st.health || {};
+                    const a = st.auto || {};
+                    const info = st.info || {};
+
+                    // ---- suspension (VPN / open Wi-Fi / captive portal) ----
+                    const pauseReason = h.pause || info.pause || '';
+                    if (healthPause) healthPause.textContent = pauseReason ? pauseText(pauseReason) : '—';
+                    if (pauseReason !== lastPauseReason) {
+                        if (lastPauseReason !== null) {
+                            if (pauseReason) {
+                                const key = 'toast_pause_' + pauseReason.replace(/-/g, '_');
+                                showToast(T(key, pauseText(pauseReason)));
+                            } else {
+                                showToast(T('toast_resume', 'Condition cleared → zapret started again'));
+                            }
+                        }
+                        lastPauseReason = pauseReason;
+                    }
+
+                    // ---- guard ----
+                    const guardActive = (g.state === 'active');
+                    setPill(guardPill, guardActive ? 'ok' : (g.state ? 'warn' : 'idle'),
+                        guardActive ? T('status_on', 'On') : (g.state ? T('status_off', 'Off') : '—'));
+                    if (guardRoot) guardRoot.textContent = shortList(g['root-manager']);
+                    if (guardWhitelisted) guardWhitelisted.textContent = shortList(g.whitelisted);
+                    if (guardProtected) guardProtected.textContent = g.protected || '0';
+
+                    // ---- health ----
+                    // When the payload is deliberately stopped, "unhealthy" is the wrong
+                    // message: nothing is broken, it is simply not running.
+                    const serviceUp = info.nfqws === '1';
+                    const hStatus = h.status || '';
+                    // Suspended on purpose (VPN/open Wi-Fi/portal): not a fault, so
+                    // it must never look like one.
+                    const hKind = pauseReason ? 'idle'
+                        : (!serviceUp ? 'idle'
+                        : (hStatus === 'healthy' ? 'ok' : (hStatus === 'unhealthy' ? 'bad' : 'idle')));
+                    setPill(healthPill, hKind,
+                        pauseReason ? T('status_paused', 'Paused')
+                        : !serviceUp ? T('status_stopped', 'Stopped')
+                        : hStatus === 'healthy' ? T('status_ok', 'Healthy')
+                        : hStatus === 'unhealthy' ? T('status_failed', 'Failing') : '—');
+                    const procs = okPill(h.procs);
+                    if (healthProcs) { healthProcs.textContent = procs[1]; healthProcs.dataset.kind = procs[0]; }
+                    const inet = okPill(h.internet);
+                    if (healthInternet) { healthInternet.textContent = inet[1]; healthInternet.dataset.kind = inet[0]; }
+                    if (healthTcp) {
+                        healthTcp.textContent = h.tcp ? h.tcp : '—';
+                        const parts = (h.tcp || '0/0').split('/');
+                        healthTcp.dataset.kind = (parts[1] && +parts[1] > 0) ? (+parts[0] > 0 ? 'ok' : 'bad') : 'idle';
+                    }
+                    const udp = okPill(h.udp);
+                    if (healthUdp) { healthUdp.textContent = udp[1]; healthUdp.dataset.kind = udp[0]; }
+                    if (healthNetwork) healthNetwork.textContent = [h.network, h.iface].filter(Boolean).join(' · ') || '—';
+                    if (healthWifiEl) {
+                        healthWifiEl.textContent = (h.transport === 'wifi')
+                            ? wifiClassText(h.wifi)
+                            : T('wifi_class_na', 'Not Wi-Fi');
+                        healthWifiEl.dataset.kind = (h.wifi === 'secured') ? 'ok'
+                            : (h.wifi === 'unknown' ? 'idle' : (h.transport === 'wifi' ? 'warn' : 'idle'));
+                    }
+                    if (healthAction) healthAction.textContent = h.action === 'paused'
+                        ? `${T('status_paused', 'Paused')} · ${pauseText(pauseReason) || '—'}`
+                        : (h.action || '—');
+                    if (healthChecked) healthChecked.textContent = h.time || '—';
+
+                    // ---- autopilot ----
+                    const aRunning = info.autopilot === '1' || a.state === 'running' || a.state === 'applying';
+                    const aState = a.state || 'idle';
+                    setPill(autoPill,
+                        aRunning ? 'warn' : (aState === 'done' ? 'ok' : (aState === 'failed' ? 'bad' : 'idle')),
+                        aRunning ? T('status_running', 'Running') : (aState === 'done' ? T('status_ok', 'Healthy')
+                            : aState === 'failed' ? T('status_failed', 'Failing') : T('status_stopped', 'Stopped')));
+                    if (autoStateEl) {
+                        const phase = a.phase || aState;
+                        autoStateEl.textContent = aRunning ? `${T('test_in_progress', 'testing')} (${phase})` : phase;
+                    }
+                    let pct = 0;
+                    if (autoProgressEl) {
+                        const prog = a.progress || '';
+                        const m = prog.match(/^(\d+)\s*\/\s*(\d+)$/);
+                        if (m && +m[2] > 0) pct = Math.min(100, Math.round((+m[1] / +m[2]) * 100));
+                        autoProgressEl.textContent = prog || '—';
+                    }
+                    if (autoBar) autoBar.style.width = pct + '%';
+                    if (autoBestEl) {
+                        autoBestEl.textContent = a.best
+                            ? `${a.best}${a.score ? ' (' + a.score + ')' : ''}`
+                            : (a.current || currentStrategyName || '—');
+                    }
+                    if (btnAutoRun) btnAutoRun.classList.toggle('hidden', aRunning);
+                    if (btnAutoStop) btnAutoStop.classList.toggle('hidden', !aRunning);
+                };
+
+                const fetchSupervision = async () => {
+                    try {
+                        supervisionState = await readSupervision();
+                        applySupervision(supervisionState);
+                    } catch (e) {
+                        console.error(`Supervision load error: ${e.message}`);
+                    }
+                };
+
+                const setAdvancedMode = (on, persist) => {
+                    advancedMode = !!on;
+                    if (toggleAdvanced) toggleAdvanced.checked = advancedMode;
+                    document.body.classList.toggle('advanced', advancedMode);
+                    if (persist !== false) {
+                        writeConfig('advanced-ui', advancedMode ? '1' : '0');
+                    }
+                    fetchStrategies();
+                };
+
+                // ---- action handlers ----
+                if (btnGuardApply) {
+                    btnGuardApply.addEventListener('click', async () => {
+                        showLoading();
+                        try {
+                            await run(`sh ${CLI} guard apply`);
+                            await fetchSupervision();
+                            showToast(T('toast_saved', 'Saved'));
+                        } catch (e) {
+                            console.error(e);
+                            showToast(T('toast_error', 'Action failed'));
+                        } finally {
+                            hideLoading();
+                        }
+                    });
+                }
+
+                if (btnHealthCheck) {
+                    btnHealthCheck.addEventListener('click', async () => {
+                        showLoading();
+                        try {
+                            await run(`sh ${CLI} health 2>/dev/null || true`);
+                            await fetchSupervision();
+                            const hs = supervisionState.health || {};
+                            // A suspended stack is not a failure.
+                            showToast(hs.pause ? T('status_paused', 'Paused')
+                                : hs.status === 'healthy' ? T('status_ok', 'Healthy')
+                                : T('status_failed', 'Failing'));
+                        } catch (e) {
+                            console.error(e);
+                        } finally {
+                            hideLoading();
+                        }
+                    });
+                }
+
+                // ── v77: Wi-Fi lists (suspend list / keep list) ─────────────────
+                // Plain text files, exactly like config/targets.txt: one fragment
+                // per line, '#' comments. Written with the same single-quote
+                // escaping as writeConfig so nothing in a name can break the shell.
+                const WIFI_LIST_FILES = [
+                    { el: () => wifiOpenList, path: 'config/open-wifi-ssids' },
+                    { el: () => wifiKeepList, path: 'config/wifi-keep' }
+                ];
+
+                const writeTextFile = (path, text) => {
+                    const safe = String(text == null ? '' : text).replace(/'/g, "'\\''");
+                    return run(`printf '%s\\n' '${safe}' > ${MODPATH}/${path}`);
+                };
+
+                const fetchWifiLists = async () => {
+                    for (const item of WIFI_LIST_FILES) {
+                        const area = item.el();
+                        if (!area || document.activeElement === area) continue;
+                        try {
+                            area.value = await run(`cat ${MODPATH}/${item.path} 2>/dev/null || true`);
+                        } catch (e) { /* a missing file is simply empty */ }
+                    }
+                };
+
+                if (btnWifiSave) {
+                    btnWifiSave.addEventListener('click', async () => {
+                        btnWifiSave.disabled = true;
+                        try {
+                            for (const item of WIFI_LIST_FILES) {
+                                const area = item.el();
+                                if (area) await writeTextFile(item.path, area.value);
+                            }
+                            // The watchdog reads the lists on every tick; dropping the
+                            // cached Wi-Fi verdict makes the new rule apply at once.
+                            await run(`rm -f ${MODPATH}/.service/state/cache-wifi-security 2>/dev/null || true`);
+                            showToast(T('wifi_saved', 'Wi-Fi lists saved'));
+                        } catch (e) {
+                            console.error(e);
+                            showToast(T('toast_error', 'Action failed'));
+                        } finally {
+                            btnWifiSave.disabled = false;
+                            await fetchWifiLists();
+                        }
+                    });
+                }
+
+                const startAutopilot = async (quick) => {
+                    showLoading();
+                    try {
+                        await run(`sh ${CLI} autopilot ${quick ? 'quick' : 'start'}`);
+                        await fetchSupervision();
+                        showToast(T('auto_warn', ''));
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        hideLoading();
+                    }
+                };
+
+                if (btnAutoRun) {
+                    btnAutoRun.addEventListener('click', async () => {
+                        const msg = `${T('auto_title', 'Autopilot')}\n\n${T('auto_warn', '')}`;
+                        let go = true;
+                        try { go = window.confirm(msg); } catch (e) { go = true; }
+                        if (!go) return;
+                        await startAutopilot(false);
+                    });
+                }
+                if (btnAutoStop) {
+                    btnAutoStop.addEventListener('click', async () => {
+                        showLoading();
+                        try {
+                            await run(`sh ${CLI} autopilot stop 2>/dev/null || true`);
+                            await fetchSupervision();
+                        } finally {
+                            hideLoading();
+                        }
+                    });
+                }
+
+                const switchEngine = async (want) => {
+                    showLoading();
+                    try {
+                        await run(`sh ${CLI} engine ${want}`);
+                        await fetchState();
+                        await fetchStrategies();
+                        await fetchSupervision();
+                        showToast(T('toast_saved', 'Saved'));
+                    } catch (e) {
+                        console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        hideLoading();
+                    }
+                };
+                if (btnEngineZ2) btnEngineZ2.addEventListener('click', () => switchEngine('2'));
+                if (btnEngineLegacy) {
+                    btnEngineLegacy.addEventListener('click', () => {
+                        if (!advancedMode) {
+                            showToast(T('advanced_hint', ''));
+                            setAdvancedMode(true);
+                        }
+                        switchEngine('legacy');
+                    });
+                }
+
+                const bindBoolToggle = (el, key) => {
+                    if (!el) return;
+                    el.addEventListener('change', async () => {
+                        try {
+                            await writeConfig(key, el.checked ? '1' : '0');
+                            showToast(T('toast_saved', 'Saved'));
+                        } catch (e) {
+                            console.error(e);
+                            showToast(T('toast_error', 'Action failed'));
+                        }
+                    });
+                };
+                bindBoolToggle(toggleAutoOptimize, 'auto-optimize');
+                bindBoolToggle(toggleNetworkWatch, 'network-watch');
+                bindBoolToggle(togglePauseVpn, 'pause-vpn');
+                bindBoolToggle(togglePauseOpenWifi, 'pause-open-wifi');
+                bindBoolToggle(togglePausePortal, 'pause-captive-portal');
+                bindBoolToggle(togglePauseEnterprise, 'pause-wifi-enterprise');
+                bindBoolToggle(toggleAutorestart, 'health-autorestart');
+                if (toggleAdvanced) {
+                    toggleAdvanced.addEventListener('change', () => setAdvancedMode(toggleAdvanced.checked));
+                }
+
+                // ---- first-run onboarding ----
+                const maybeShowWelcome = async () => {
+                    try {
+                        const done = await run(`test -f ${MODPATH}/config/onboarded && echo 1 || echo 0`);
+                        if (done === '1') return;
+                        welcomeOverlay.classList.remove('hidden');
+                    } catch (e) { /* non-fatal */ }
+                };
+                if (welcomeSkip) {
+                    welcomeSkip.addEventListener('click', async () => {
+                        welcomeOverlay.classList.add('hidden');
+                        try {
+                            await writeConfig('onboarded', '1');
+                            showToast(T('welcome_skip', ''));
+                        } catch (e) { console.error(e); }
+                    });
+                }
+                if (welcomeOptimize) {
+                    welcomeOptimize.addEventListener('click', async () => {
+                        welcomeOverlay.classList.add('hidden');
+                        try {
+                            await writeConfig('onboarded', '1');
+                        } catch (e) { console.error(e); }
+                        await startAutopilot(false);
+                    });
+                }
+
                 // Periodic refresh: always update status/config; only pull the heavier
                 // log/editor reads for the page the user is actually looking at.
                 const refreshAll = async () => {
                     await fetchState();
+                    await fetchSupervision();
                     if (activePage === 'page-logs') await fetchLogs();
                 };
                 const flashError = () => {
@@ -1959,36 +3218,53 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 const removeConfig = (name) => run(`rm -f ${MODPATH}/config/${name}`);
 
                 btnPrimary.addEventListener('click', async () => {
+                    if (serviceBusy) return;
                     const action = btnPrimary.dataset.action || 'start';
-                    showLoading();
+                    await applyServiceState(action === 'start');
+                    // Starting while suspended is legitimate (the intent is recorded),
+                    // but the payload stays down until the condition clears — say so
+                    // instead of looking broken.
+                    if (action === 'start' && lastPauseReason) {
+                        await fetchSupervision();
+                        if (lastPauseReason) showToast(pauseText(lastPauseReason));
+                    }
+                });
+                // The two status rows are switches: zapret = the whole service,
+                // dnscrypt = the DNS half only.
+                const rowToggleHandler = (fn) => (ev) => {
+                    if (ev) ev.preventDefault();
+                    fn();
+                };
+                if (rowZapret) {
+                    rowZapret.addEventListener('click', rowToggleHandler(() => applyServiceState(!zapretRunning)));
+                    rowZapret.addEventListener('keydown', (ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); applyServiceState(!zapretRunning); }
+                    });
+                }
+                if (rowDnscrypt) {
+                    rowDnscrypt.addEventListener('click', rowToggleHandler(toggleDnscrypt));
+                    rowDnscrypt.addEventListener('keydown', (ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleDnscrypt(); }
+                    });
+                }
+                btnRestart.addEventListener('click', async () => {
+                    if (serviceBusy) return;
+                    serviceBusy = true;
+                    setRowBusy(rowZapret, true);
+                    btnRestart.disabled = true;
+                    updateStatusIndicator(statusNfqws, '', { pending: true, label: T('status_starting', 'Starting…') });
                     try {
-                        if (action === 'start') {
-                            await launchDetached(`sh ${CLI} start`);
-                            await waitForZapret(true, 25000);
-                        } else {
-                            // Run detached and poll — stop_module_service kills nfqws early
-                            // but then does a slower firewall cleanup; we don't want the UI
-                            // frozen on the loading overlay for the whole teardown.
-                            await launchDetached(`sh ${CLI} stop`);
-                            await waitForZapret(false, 20000);
+                        await launchDetached(`sh ${CLI} restart`);
+                        if (!(await waitForZapretFast(true, 25000))) {
+                            showToast(T('toast_slow', 'Still working in the background…'));
                         }
                     } catch (e) {
                         console.error(e);
+                        showToast(T('toast_error', 'Action failed'));
                     } finally {
+                        serviceBusy = false;
+                        setRowBusy(rowZapret, false);
                         await fetchState();
-                        hideLoading();
-                    }
-                });
-                btnRestart.addEventListener('click', async () => {
-                    showLoading();
-                    try {
-                        await launchDetached(`sh ${CLI} restart`);
-                        await waitForZapret(true, 30000);
-                    } catch (e) {
-                        console.error(e);
-                    } finally {
-                        await fetchState();
-                        hideLoading();
                     }
                 });
                 btnUpdateLists.addEventListener('click', async () => {
@@ -2249,8 +3525,19 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                 });
                 strategySelect.addEventListener('change', async (e) => {
                     currentStrategyName = e.target.value;
-                    await writeConfig('current-strategy', e.target.value);
-                    await fetchState();
+                    showLoading();
+                    try {
+                        // The CLI sets the strategy AND restarts the payload so the
+                        // choice is live immediately (no "remember to restart" trap).
+                        await run(`sh ${CLI} strategy ${e.target.value}`);
+                    } catch (err) {
+                        console.error(err);
+                        showToast(T('toast_error', 'Action failed'));
+                    } finally {
+                        await fetchState();
+                        await fetchSupervision();
+                        hideLoading();
+                    }
                 });
                 btnImportStrategy.addEventListener('click', () => {
                     importUrlInput.value = '';
@@ -2541,21 +3828,57 @@ async function waitForZapret(wantRunning, timeout = 25000) {
                         }, 1000);
                     }, 4000);
                 });
-                const savedLang = localStorage.getItem('zapret_lang') || 'ru';
-                languageSelect.value = savedLang;
-                await loadLanguage(savedLang);
+                // ── v75: language selection ────────────────────────────────
+                // Priority: the user's explicit choice > the phone's system locale
+                // (tr → Turkish, ru → Russian, anything else → English). The locale
+                // is read through the CLI so it matches what the shell side sees.
+                const detectSystemLang = async () => {
+                    let sys = '';
+                    try {
+                        const raw = await run(`sh ${CLI} lang 2>/dev/null || true`);
+                        const m = raw.match(/^effective=([a-z]{2})/m);
+                        if (m) sys = m[1];
+                    } catch (e) { /* ignore */ }
+                    if (!['tr', 'ru', 'en'].includes(sys)) {
+                        const nav = String(navigator.language || 'en').slice(0, 2).toLowerCase();
+                        sys = ['tr', 'ru', 'en'].includes(nav) ? nav : 'en';
+                    }
+                    return sys;
+                };
+                const savedLang = localStorage.getItem('zapret_lang');
+                let initialLang = savedLang;
+                if (!['tr', 'ru', 'en'].includes(initialLang)) initialLang = await detectSystemLang();
+                languageSelect.value = ['tr', 'ru', 'en'].includes(savedLang) ? savedLang : 'auto';
+                await loadLanguage(initialLang);
                 languageSelect.addEventListener('change', async (e) => {
                     const newLang = e.target.value;
-                    localStorage.setItem('zapret_lang', newLang);
-                    await loadLanguage(newLang);
+                    try {
+                        if (newLang === 'auto') {
+                            localStorage.removeItem('zapret_lang');
+                            await writeConfig('language', 'auto');
+                            await loadLanguage(await detectSystemLang());
+                        } else {
+                            localStorage.setItem('zapret_lang', newLang);
+                            await writeConfig('language', newLang);
+                            await loadLanguage(newLang);
+                        }
+                    } catch (err) {
+                        console.error(err);
+                        if (newLang !== 'auto') await loadLanguage(newLang);
+                    }
                     await refreshAll();
+                    await fetchStrategies();
                 });
                 showLoading();
+                setAdvancedMode(advancedMode, false);
                 await fetchState();        // learn current strategy first...
                 await fetchStrategies();   // ...so the dropdown can pre-select it
                 await fetchEditorFiles();
                 await fetchTgDcIp();
+                await fetchWifiLists();
+                await fetchSupervision();
                 hideLoading();
+                await maybeShowWelcome();
 
                 // Poll while visible only — closing/backgrounding the WebUI stops the
                 // timer so we don't spawn root shells for a screen nobody is watching.

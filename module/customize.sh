@@ -64,6 +64,12 @@ preserve_user_data_for_update() {
   cp -af "$FINALMODPATH/list/ipset-exclude-user.txt" "$MODUPDATEPATH/list/ipset-exclude-user.txt" 2>/dev/null || true
   cp -af "$FINALMODPATH/list/ipset-wssize-user.txt" "$MODUPDATEPATH/list/ipset-wssize-user.txt" 2>/dev/null || true
 
+  # v75 supervision settings live in config/, so they are preserved together with
+  # everything else. User reachability targets are preserved explicitly because
+  # they are user data even though they sit in config/.
+  cp -af "$FINALMODPATH/config/targets.txt" "$MODUPDATEPATH/config/targets.txt" 2>/dev/null || true
+  cp -af "$FINALMODPATH/config/guard-whitelist" "$MODUPDATEPATH/config/guard-whitelist" 2>/dev/null || true
+
   # User overlays for the dnscrypt lists (cloaking / blocked-names / blocked-ips)
   mkdir -p "$MODUPDATEPATH/dnscrypt"
   cp -af "$FINALMODPATH/dnscrypt/cloaking-rules-user.txt" "$MODUPDATEPATH/dnscrypt/cloaking-rules-user.txt" 2>/dev/null || true
@@ -82,6 +88,33 @@ import_updated_lists() {
   cp -af "$MODUPDATEPATH/ipset/." "$IPSET_DIR/" 2>/dev/null || true
 }
 import_updated_lists
+
+# The release pipeline compiles the Android binaries in CI and keeps them out of
+# Git, so a source-only zip (or a hand-made one) carries no nfqws / nfqws2 /
+# dnscrypt-proxy / curl / APK. Flashing such a zip over an existing install is
+# still a valid upgrade: the binaries of the installed module are the same ones
+# and can be adopted. Without this, every binary-less zip dies with "Missing
+# zapret binary".
+carry_over_binaries() {
+  [ -d "$FINALMODPATH" ] || return 0
+  _cob_try() {
+    _cob_dst="$1"
+    _cob_src="$2"
+    _cob_label="$3"
+    [ -f "$_cob_dst" ] && return 0
+    [ -f "$_cob_src" ] || return 0
+    mkdir -p "$(dirname "$_cob_dst")" 2>/dev/null || true
+    cp -f "$_cob_src" "$_cob_dst" 2>/dev/null || return 0
+    chmod 0755 "$_cob_dst" 2>/dev/null || true
+    ui_print "- $_cob_label adopted from the installed module"
+  }
+  _cob_try "$ZAPRET_DIR/$BINARY" "$FINALMODPATH/zapret/nfqws" "nfqws"
+  _cob_try "$ZAPRET_DIR/$BINARY_NFQWS2" "$FINALMODPATH/zapret/nfqws2" "nfqws2"
+  _cob_try "$DNSCRYPT_DIR/$BINARY2" "$FINALMODPATH/dnscrypt/dnscrypt-proxy" "dnscrypt-proxy"
+  _cob_try "$MODPATH/$BINARY3" "$FINALMODPATH/curl" "curl"
+  _cob_try "$APKMODPATH" "$FINALMODPATH/system/app/VpnHotspot.apk" "VpnHotspot.apk"
+}
+carry_over_binaries
 
 if pm list packages | grep -q "$PACKAGENAME"; then
   ui_print "- VpnHotspot is already installed"
@@ -122,9 +155,9 @@ sanitize_scripts() {
 sanitize_scripts
 
 prepare_binaries() {
-  [ -f "$ZAPRET_DIR/$BINARY" ] || abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY"
-  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || abort "! Missing dnscrypt binary: $DNSCRYPT_DIR/$BINARY2"
-  [ -f "$MODPATH/$BINARY3" ] || abort "! Missing curl binary: $MODPATH/$BINARY3"
+  [ -f "$ZAPRET_DIR/$BINARY" ] || abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY (flash a CI-built zip, or flash over an existing install)"
+  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || abort "! Missing dnscrypt binary: $DNSCRYPT_DIR/$BINARY2 (flash a CI-built zip, or flash over an existing install)"
+  [ -f "$MODPATH/$BINARY3" ] || abort "! Missing curl binary: $MODPATH/$BINARY3 (flash a CI-built zip, or flash over an existing install)"
   mv "$ZAPRET_DIR/$BINARY" "$ZAPRET_DIR/nfqws"
   mv "$DNSCRYPT_DIR/$BINARY2" "$DNSCRYPT_DIR/dnscrypt-proxy"
   mv "$MODPATH/$BINARY3" "$MODPATH/curl"
@@ -145,5 +178,79 @@ prepare_binaries() {
 }
 prepare_binaries
 
+# v75: supervision layer (guard / watchdog / autopilot) must be executable.
+if [ -d "$MODPATH/core" ]; then
+  chmod 0755 "$MODPATH/core" 2>/dev/null || true
+  for _core_file in "$MODPATH"/core/*.sh; do
+    [ -f "$_core_file" ] && chmod 0755 "$_core_file" 2>/dev/null
+  done
+  ui_print "- supervision layer: installed"
+fi
+
 set_perm_recursive "$MODPATH" 0 2000 0755 0755
-ui_print "* sevcator.t.me | sevcator.github.io *"
+
+# Seed the v75 defaults (engine=zapret2/general_z2, guard + watchdog on) and
+# apply the battery/SGKill exemptions once, right now, so the root manager is
+# already protected during the very first boot after install.
+if [ -f "$MODPATH/common.sh" ]; then
+  . "$MODPATH/common.sh"
+  ensure_layout
+  ensure_default_config
+  if [ -f "$MODPATH/core/guard.sh" ]; then
+    sh "$MODPATH/core/guard.sh" apply >/dev/null 2>&1 || true
+    _gm="$(cat "$MODPATH/config/root-manager" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    [ -n "$_gm" ] && ui_print "- root manager detected: $_gm"
+  fi
+  _def_strategy="$(cat "$MODPATH/config/current-strategy" 2>/dev/null)"
+  _def_engine=1
+  if [ -f "$MODPATH/strategy/$_def_strategy.sh" ]; then
+    _def_e="$(grep -oE 'ZAPRET=[12]' "$MODPATH/strategy/$_def_strategy.sh" 2>/dev/null | tail -1 | sed 's/ZAPRET=//')"
+    [ -n "$_def_e" ] && _def_engine="$_def_e"
+  fi
+  ui_print "- default engine: zapret$_def_engine ($_def_strategy)"
+fi
+
+# ---------------------------------------------------------------------------
+# v76: live takeover (no reboot needed after install/update)
+#
+# This script runs from the staging directory (modules_update), which is renamed
+# into place only AFTER the installer exits — so the new code cannot be started
+# from here. Worse, the previous version is still running from
+# /data/adb/modules/zapret at this moment, with the exact paths we just
+# overwrote.
+#
+# A small waiter therefore fires as soon as the new module.prop appears and asks
+# the freshly installed CLI to take over: stop the old runtime, drop stale
+# pids/state, start the new one. config/ is never touched, so the user keeps the
+# strategy, lists and options, and `service.sh` starts the same stack again on
+# the next boot.
+# ---------------------------------------------------------------------------
+schedule_live_takeover() {
+  _slt_code="$(grep -m1 '^versionCode=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)"
+  case "$_slt_code" in ''|*[!0-9]*) return 0 ;; esac
+  _slt_script="/data/local/tmp/zpt-live-takeover.sh"
+
+  {
+    echo '#!/system/bin/sh'
+    echo "TARGET='$_slt_code'"
+    echo 'i=0'
+    echo 'while [ "$i" -lt 120 ]; do'
+    echo "  v=\"\$(grep -m1 '^versionCode=' /data/adb/modules/zapret/module.prop 2>/dev/null | cut -d= -f2)\""
+    echo '  [ "$v" = "$TARGET" ] && break'
+    echo '  sleep 2'
+    echo '  i=$((i+1))'
+    echo 'done'
+    echo '[ "$v" = "$TARGET" ] || exit 1'
+    echo 'exec sh /data/adb/modules/zapret/system/bin/zapret install --live'
+  } > "$_slt_script" 2>/dev/null
+
+  if [ -s "$_slt_script" ]; then
+    chmod 0755 "$_slt_script" 2>/dev/null || true
+    spawn_detached "sh '$_slt_script'"
+    ui_print "- live takeover scheduled (no reboot needed)"
+  fi
+  return 0
+}
+schedule_live_takeover
+
+ui_print "* zapret-pocket-trio | webui by Muhammed Ali *"

@@ -1,7 +1,7 @@
 id=zapret
-name=zapret
-version=v74
-versionCode=74
-author=sevcator
-description=⚡ Bypass censorship via zapret on rooted Android devices
-updateJson=https://raw.githubusercontent.com/sevcator/zapret-pocket/main/update.json
+name=zapret Pocket Trio
+version=v77
+versionCode=77
+author=Muhammed Ali
+description=⚡ zapret2 DPI bypass for rooted Android — battery/SGKILL guard, self-healing health monitor, VPN/Wi-Fi-protocol aware suspension, automatic strategy autopilot, tr/ru/en WebUI
+updateJson=https://raw.githubusercontent.com/MuhammedAliMizrakTR/zapret-pocket-trio/main/update.json
