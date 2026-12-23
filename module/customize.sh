@@ -213,16 +213,22 @@ download_binaries() {
   rm -rf "$_db_root" 2>/dev/null || true
   return 0
 }
-download_binaries
+# A pack built with tools/pack-offline.sh carries the binaries itself and says
+# so; such an install must not touch the network at all.
+if [ -f "$MODPATH/offline-bundle" ]; then
+  ui_print "- offline bundle: binaries are inside, no download needed"
+else
+  download_binaries
+fi
 
 # Stop before touching anything else when an engine binary is still missing: a
 # half-installed module (Private DNS off, tether offload on, no engine) is worse
 # than a clean failure, and the message has to say what actually works.
 require_binaries() {
   _rb_missing=""
-  [ -f "$ZAPRET_DIR/$BINARY" ] || _rb_missing="$_rb_missing $BINARY"
-  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || _rb_missing="$_rb_missing $BINARY2"
-  [ -f "$MODPATH/$BINARY3" ] || _rb_missing="$_rb_missing $BINARY3"
+  if [ ! -f "$ZAPRET_DIR/$BINARY" ] && [ ! -f "$ZAPRET_DIR/$BINARY_NFQWS2" ]; then
+    _rb_missing="$_rb_missing $BINARY(nfqws)"
+  fi
   [ -z "$_rb_missing" ] && return 0
 
   ui_print "! Missing binaries:$_rb_missing"
@@ -279,12 +285,30 @@ sanitize_scripts() {
 sanitize_scripts
 
 prepare_binaries() {
-  [ -f "$ZAPRET_DIR/$BINARY" ] || abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY (flash a CI-built zip, or flash over an existing install)"
-  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || abort "! Missing dnscrypt binary: $DNSCRYPT_DIR/$BINARY2 (flash a CI-built zip, or flash over an existing install)"
-  [ -f "$MODPATH/$BINARY3" ] || abort "! Missing curl binary: $MODPATH/$BINARY3 (flash a CI-built zip, or flash over an existing install)"
-  mv "$ZAPRET_DIR/$BINARY" "$ZAPRET_DIR/nfqws"
-  mv "$DNSCRYPT_DIR/$BINARY2" "$DNSCRYPT_DIR/dnscrypt-proxy"
-  mv "$MODPATH/$BINARY3" "$MODPATH/curl"
+  # The engine is the one thing that cannot be missing: either zapret1 (nfqws)
+  # or zapret2 (nfqws2) has to be there.
+  if [ ! -f "$ZAPRET_DIR/$BINARY" ] && [ ! -f "$ZAPRET_DIR/$BINARY_NFQWS2" ]; then
+    abort "! Missing zapret binary: $ZAPRET_DIR/$BINARY (flash a CI-built zip, flash over an existing install, or let the installer fetch one)"
+  fi
+  [ -f "$ZAPRET_DIR/$BINARY" ] && mv "$ZAPRET_DIR/$BINARY" "$ZAPRET_DIR/nfqws"
+
+  # v81: dnscrypt-proxy and curl are features, not prerequisites. A bundle that
+  # carries only the engine is still a working module, so degrade instead of
+  # refusing to install: the DNS half is switched off (and can be switched back
+  # on after the binary appears) and curl-dependent extras stay unavailable.
+  if [ -f "$DNSCRYPT_DIR/$BINARY2" ]; then
+    mv "$DNSCRYPT_DIR/$BINARY2" "$DNSCRYPT_DIR/dnscrypt-proxy"
+  else
+    mkdir -p "$MODPATH/config" 2>/dev/null || true
+    printf '0\n' > "$MODPATH/config/dnscrypt" 2>/dev/null || true
+    ui_print "! dnscrypt-proxy is not bundled - DNS half disabled (config/dnscrypt=0)"
+    ui_print "  re-enable it with: zapret setup dnscrypt 1 once the binary is present"
+  fi
+  if [ -f "$MODPATH/$BINARY3" ]; then
+    mv "$MODPATH/$BINARY3" "$MODPATH/curl"
+  else
+    ui_print "! curl is not bundled - speed tests / ipset download stay unavailable"
+  fi
 
   # zapret2 engine (nfqws2). Optional: ZAPRET=1 strategies still work without it,
   # so a missing nfqws2 is a warning, not a fatal abort.

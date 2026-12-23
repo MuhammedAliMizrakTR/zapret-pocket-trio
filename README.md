@@ -25,6 +25,14 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
+## What's new in v81
+
+| Area | What it does |
+| --- | --- |
+| **Offline release** | `tools/pack-offline.sh --binaries <dir-or-zip> --out zapret-pocket-offline.zip` builds a zip that carries the binaries, so the installer never downloads anything. The tool accepts a CI build or any binary-carrying module zip, maps the final names back to the ABI names, verifies that an engine exists, never copies `config/`, and stamps an `offline-bundle` marker into the package. |
+| **The marker is respected** | When the installer sees `offline-bundle`, it skips the network path of v80 completely — a self-contained zip installs on a phone with no internet. |
+| **Partial bundles are fine** | Only the engine (`nfqws` or `nfqws2`) is mandatory now. A bundle without `dnscrypt-proxy` installs with the DNS half switched off (`config/dnscrypt=0`, re-enable with `zapret setup dnscrypt 1`), and a bundle without `curl` installs with the download/speed-test extras disabled. |
+
 ## What's new in v80
 
 | Area | What it does |
@@ -130,6 +138,18 @@ networks*):
   management.
 - `config/wifi-keep` — never suspend on these networks; this beats both the
   protocol rules and the suspend list.
+
+### Offline package (no download at install time)
+
+```sh
+tools/pack-offline.sh --binaries /path/to/binary-build.zip --out zapret-pocket-offline.zip
+#   --abis aarch64,arm          limit the ABIs (default: all four)
+#   --strict                    fail instead of warning when something is missing
+```
+
+The result is a normal module zip that also contains `zapret/nfqws-*`,
+`zapret/nfqws2-*`, `dnscrypt/dnscrypt-proxy-*`, `curl-*` and the APK, plus an
+`offline-bundle` marker. Install it anywhere — no network, no fetch, no reboot.
 
 ### If the flash says "Missing binaries"
 

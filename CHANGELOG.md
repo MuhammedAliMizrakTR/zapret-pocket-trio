@@ -1,5 +1,24 @@
 # Changelog
 
+## v81 — offline paket
+
+**İndirme gerektirmeyen zip**
+- `tools/pack-offline.sh --binaries <dizin|zip> [--out FILE]` modül ağacını
+  binary'lerle birlikte paketler: `zapret/nfqws-*`, `zapret/nfqws2-*`,
+  `dnscrypt/dnscrypt-proxy-*`, `curl-*`, `system/app/VpnHotspot.apk`.
+  Kaynak, CI çıktısı ya da herhangi bir binary'li modül zip'i olabilir; son
+  isimler (`nfqws`, `dnscrypt-proxy`, `curl`) ABI isimlerine geri eşlenir.
+  Ağaç önce geçici dizine kopyalanır → `config/` asla pakete sızmaz.
+- Paketlenen zip'e `offline-bundle` işaretçisi yazılır; kurulum bu dosyayı
+  görürse **hiç ağa erişmez** (v80'in indirme yolu tamamen atlanır).
+- `--strict` eksik ABI'de üretimi durdurur; varsayılanda uyarır ve devam eder.
+
+**Kısmi paketlere tolerans**
+- Artık yalnızca **engine** (nfqws veya nfqws2) zorunlu. `dnscrypt-proxy` yoksa
+  kurulum durmuyor: DNS yarısı `config/dnscrypt=0` ile kapatılıyor ve binary
+  geldiğinde `zapret setup dnscrypt 1` ile geri açılabiliyor. `curl` yoksa
+  hız testi / ipset indirme devre dışı kalıyor, kurulum devam ediyor.
+
 ## v80 — binary'ler kendiliğinden gelsin
 
 **Sorun:** kod-only zip, cihazda hiç kurulu modül yokken kurulamıyordu; binary'ler
