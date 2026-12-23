@@ -529,6 +529,8 @@ command_info() {
     echo "  setup dnscrypt [1|0]               - Enable/disable the DNS half"
     echo "  setup pause-captive-portal [1|0]   - Suspend zapret behind a captive portal"
     echo "  setup advanced-ui [1|0]            - Show legacy engine options in the WebUI"
+    echo "  setup fetch-binaries [1|0]         - Download missing binaries during install"
+    echo "  setup binary-source [url|default]  - Where that download comes from"
     echo "  setup language [auto|tr|ru|en]     - WebUI language"
     echo "  setup ipset-filter [none|loaded|any] - Set ipset-all mode"
     echo "  setup ipset-link [none|url]        - Set ipset-service source"
@@ -957,6 +959,25 @@ setup_command() {
             ;;
         advanced-ui)
             set_boolean_file "advanced-ui" "$CONFIG_DIR/advanced-ui" "$value" || return 1
+            ;;
+        fetch-binaries)
+            set_boolean_file "fetch-binaries" "$CONFIG_DIR/fetch-binaries" "$value" || return 1
+            ;;
+        binary-source)
+            case "$value" in
+                none|default|"")
+                    printf '# built-in default\n' > "$CONFIG_DIR/binary-source"
+                    echo "- binary source reset to the built-in default"
+                    ;;
+                http://*|https://*)
+                    printf '%s\n' "$value" > "$CONFIG_DIR/binary-source"
+                    echo "- binary source set to $value"
+                    ;;
+                *)
+                    echo "! binary-source needs an http(s) URL, or 'default'"
+                    return 1
+                    ;;
+            esac
             ;;
         language)
             case "$value" in

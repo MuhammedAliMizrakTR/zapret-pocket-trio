@@ -101,7 +101,7 @@ import_updated_lists
 # accepted, and every module directory is searched, not just this module's.
 # ---------------------------------------------------------------------------
 build_binary_dirs() {
-  BIN_DIRS="$FINALMODPATH $MODUPDATEPATH"
+  BIN_DIRS="$FINALMODPATH $MODUPDATEPATH ${EXTRA_BIN_DIRS:-}"
   for _bd in /data/adb/modules/* /data/adb/modules_update/*; do
     [ -d "$_bd" ] && BIN_DIRS="$BIN_DIRS $_bd"
   done
@@ -143,6 +143,78 @@ adopt_binaries() {
 }
 adopt_binaries
 
+# ---------------------------------------------------------------------------
+# v80: still nothing? fetch a binary build of this module
+#
+# The binaries only ever exist in a build of this project (CI output), so when
+# the device has none, the cheapest correct move is to download one and take the
+# binaries out of it. The phone almost always has network at install time, and
+# the managers ship busybox (wget/unzip), so this works before the module - and
+# therefore before its own curl - exists.
+#
+# Only the binaries are taken: scripts, config and lists from the downloaded
+# build are ignored. config/binary-source overrides the URL (one line, "#" or
+# empty = default) and config/fetch-binaries=0 turns the download off entirely.
+# ---------------------------------------------------------------------------
+DEFAULT_BINARY_SOURCE="https://github.com/sevcator/zapret-pocket/releases/download/74/zapret-pocket.zip"
+
+download_binaries() {
+  [ -f "$ZAPRET_DIR/$BINARY" ] && [ -f "$DNSCRYPT_DIR/$BINARY2" ] && [ -f "$MODPATH/$BINARY3" ] && return 0
+  if [ "$(cat "$MODPATH/config/fetch-binaries" 2>/dev/null)" = "0" ]; then
+    ui_print "- binary download disabled (config/fetch-binaries=0)"
+    return 0
+  fi
+
+  _db_url="$(head -n1 "$MODPATH/config/binary-source" 2>/dev/null | tr -d '\r')"
+  case "$_db_url" in
+    ""|\#*) _db_url="$DEFAULT_BINARY_SOURCE" ;;
+  esac
+
+  _db_root="${TMPDIR:-/data/local/tmp}/zpt-binaries"
+  _db_zip="$_db_root/build.zip"
+  _db_x="$_db_root/unpacked"
+  rm -rf "$_db_root" 2>/dev/null || true
+  mkdir -p "$_db_x" 2>/dev/null || { ui_print "- no writable temp dir, skipping download"; return 0; }
+
+  ui_print "- binaries not found on the device, downloading a binary build"
+  ui_print "  $_db_url"
+  _db_ok=0
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 15 -o "$_db_zip" "$_db_url" && _db_ok=1
+  fi
+  if [ "$_db_ok" = "0" ] && command -v wget >/dev/null 2>&1; then
+    wget -q -T 30 -O "$_db_zip" "$_db_url" && _db_ok=1
+  fi
+  if [ "$_db_ok" = "0" ] && [ -x "$(command -v busybox)" ]; then
+    busybox wget -q -O "$_db_zip" "$_db_url" 2>/dev/null && _db_ok=1
+  fi
+  if [ "$_db_ok" = "0" ] || [ ! -s "$_db_zip" ]; then
+    ui_print "! download failed (no network, blocked URL or no wget/curl)"
+    rm -rf "$_db_root" 2>/dev/null || true
+    return 0
+  fi
+
+  _db_unzip=0
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$_db_zip" -d "$_db_x" && _db_unzip=1
+  fi
+  if [ "$_db_unzip" = "0" ] && [ -x "$(command -v busybox)" ]; then
+    busybox unzip -o -q "$_db_zip" -d "$_db_x" 2>/dev/null && _db_unzip=1
+  fi
+  if [ "$_db_unzip" = "0" ]; then
+    ui_print "! downloaded file could not be unpacked (no unzip)"
+    rm -rf "$_db_root" 2>/dev/null || true
+    return 0
+  fi
+
+  # The build may keep the module at the archive root or under module/.
+  EXTRA_BIN_DIRS="$_db_x $_db_x/module"
+  adopt_binaries
+  rm -rf "$_db_root" 2>/dev/null || true
+  return 0
+}
+download_binaries
+
 # Stop before touching anything else when an engine binary is still missing: a
 # half-installed module (Private DNS off, tether offload on, no engine) is worse
 # than a clean failure, and the message has to say what actually works.
@@ -157,6 +229,8 @@ require_binaries() {
   ui_print "! This zip is the module CODE only - nfqws/nfqws2/dnscrypt-proxy/curl"
   ui_print "! are compiled by the project's CI and are not committed to Git."
   ui_print "! Nothing was changed on the device. Flash again after ONE of these:"
+  ui_print "!  0) the automatic download did not work - check the URL in"
+  ui_print "!     config/binary-source and that the device has network,"
   ui_print "!  1) put the binaries in /sdcard/zapret-bins/ (zapret/, dnscrypt/, curl-*)"
   ui_print "!     - copy them from any working install of this module,"
   ui_print "!  2) flash a binary build of this module first (or over this one),"
