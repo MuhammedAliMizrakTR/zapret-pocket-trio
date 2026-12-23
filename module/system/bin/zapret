@@ -1,7 +1,24 @@
 #!/system/bin/sh
 
-MODPATH="${MODPATH:-/data/adb/modules/zapret}"
+# Resolve the module root from this script's own location when MODPATH is not
+# given, so the CLI also works from an unpacked tree (zip, --from, tests) and not
+# only from the installed path. MODPATH, when set, always wins.
+if [ -z "${MODPATH:-}" ]; then
+    _mp_probe="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)"
+    case "$_mp_probe" in
+        */common.sh) _mp_probe="${_mp_probe%/common.sh}" ;;
+    esac
+    if [ -n "$_mp_probe" ] && [ -f "$_mp_probe/common.sh" ]; then
+        MODPATH="$_mp_probe"
+    else
+        MODPATH="/data/adb/modules/zapret"
+    fi
+fi
 COMMON_FILE="${COMMON_FILE:-$MODPATH/common.sh}"
+# Children (core/*.sh, zapret.sh, dnscrypt.sh, spawn_detached) must look at the
+# same root that this invocation resolved.
+export MODPATH
+export COMMON_FILE
 . "$COMMON_FILE"
 
 CLI_DEBUG="${CLI_DEBUG:-0}"
@@ -529,6 +546,7 @@ command_info() {
     echo "                                       and the engine processes"
     echo "  watchdog [status|on|off|check]     - Health supervision + network watching"
     echo "  watchdog state                     - \"<desired> <pause> <health>\" one-liner"
+    echo "  activate [--from DIR]              - Activate a freshly flashed module now (no reboot)"
     echo "  install [--live]                   - Take over a freshly installed module (no reboot)"
     echo "  autopilot [start|quick|status|stop] - Find and apply the best strategy"
     echo "  health                             - Run one health pass and print it"
@@ -2065,6 +2083,106 @@ version_command() {
 #
 # Everything happens without a reboot and config/ is never touched.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# v78: activate - flash to running, without a reboot and without a soft reboot
+#
+# KernelSU applies a module immediately (hot install), but Magisk and APatch only
+# stage it in /data/adb/modules_update and merge it in during the next boot. The
+# merge itself is trivial - replace the module dir, drop the `update` flag - so
+# doing it by hand is exactly the same thing, just now:
+#
+#   1. copy the staged tree over /data/adb/modules/zapret (config/ and lists live
+#      inside the staged tree as well, so nothing is lost),
+#   2. drop the `update` flag so the manager stops asking for a reboot,
+#   3. start the new code through `install --live`.
+#
+# Everything the module needs at runtime is started by scripts, not by a mount:
+# the engine, the supervisors, the DNS proxy and the VpnHotspot APK (installed
+# with `pm install`). Nothing is left waiting for the boot.
+# ---------------------------------------------------------------------------
+activate_command() {
+    _ac_src=""
+    case "${1:-}" in
+        ""|--from|from) _ac_src="${2:-}" ;;
+        *)              _ac_src="$1" ;;
+    esac
+    _ac_stage="/data/adb/modules_update/zapret"
+    if [ -z "$_ac_src" ] && [ -f "$_ac_stage/module.prop" ]; then
+        _ac_src="$_ac_stage"
+    fi
+
+    if [ -n "$_ac_src" ] && [ "$_ac_src" != "$MODPATH" ]; then
+        for _ac_need in module.prop system/bin/zapret core/watchdog.sh webroot/index.html; do
+            if [ ! -f "$_ac_src/$_ac_need" ]; then
+                echo "! Not a complete module tree: $_ac_src (missing $_ac_need)"
+                return 1
+            fi
+        done
+        echo "- Promoting $_ac_src"
+        # The installer carries user data into the staged tree before the manager
+        # swaps it in (customize.sh: preserve_user_data_for_update); promoting by
+        # hand must do the same, or the strategy, the lists and the supervision
+        # settings of a config-less zip would be lost.
+        mkdir -p "$_ac_src/config" "$_ac_src/list" "$_ac_src/dnscrypt" 2>/dev/null || true
+        cp -af "$MODPATH/config/." "$_ac_src/config/" 2>/dev/null || true
+        for _ac_u in list/list-general-user.txt list/list-exclude-user.txt \
+                     list/ipset-all-user.txt list/ipset-exclude-user.txt \
+                     list/ipset-wssize-user.txt \
+                     dnscrypt/cloaking-rules-user.txt dnscrypt/blocked-names-user.txt \
+                     dnscrypt/blocked-ips-user.txt; do
+            [ -f "$MODPATH/$_ac_u" ] && cp -af "$MODPATH/$_ac_u" "$_ac_src/$_ac_u" 2>/dev/null
+        done
+        mkdir -p "$MODPATH" 2>/dev/null || true
+        if ! cp -af "$_ac_src/." "$MODPATH/" 2>/dev/null; then
+            echo "! Copy failed - nothing was started"
+            return 1
+        fi
+    else
+        echo "- Module tree is already in place, restarting it"
+    fi
+
+    # The manager's "reboot to finish" flag is meaningless once the tree is live.
+    rm -f "$MODPATH/update" /data/adb/modules_update/zapret/update 2>/dev/null || true
+
+    if [ -d "$CORE_DIR" ]; then
+        chmod 0755 "$CORE_DIR" 2>/dev/null || true
+        for _ac_f in "$CORE_DIR"/*.sh; do
+            [ -f "$_ac_f" ] && chmod 0755 "$_ac_f" 2>/dev/null
+        done
+    fi
+    chmod 0755 "$MODPATH"/*.sh 2>/dev/null || true
+    chmod 0755 "$ZAPRET_DIR"/*.sh 2>/dev/null || true
+    chmod 0755 "$DNSCRYPT_DIR"/*.sh 2>/dev/null || true
+    chmod 0755 "$MODPATH/system/bin/zapret" 2>/dev/null || true
+
+    _ac_ver="$(grep -m1 '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)"
+    echo "- Version $_ac_ver is in place, starting it"
+
+    sh "$MODPATH/system/bin/zapret" install --live >/dev/null 2>&1 || {
+        echo "! Could not schedule the start"
+        return 1
+    }
+
+    _ac_i=0
+    _ac_state=""
+    while [ "$_ac_i" -lt 20 ]; do
+        _ac_state="$(sh "$MODPATH/system/bin/zapret" watchdog state 2>/dev/null)"
+        # A deliberate stop is a valid end state, not something to wait out.
+        case "$_ac_state" in stopped*) break ;; esac
+        case "${_ac_state##* }" in
+            healthy|paused|stopped) break ;;
+        esac
+        sleep 1
+        _ac_i=$((_ac_i + 1))
+    done
+
+    set -- $_ac_state
+    echo "- State: ${*:-unknown}"
+    echo "- WebUI: root manager -> Modules -> zapret -> WebUI (KernelSU), or KSUWebUIStandalone / MMRL"
+    echo "- No reboot and no soft reboot needed; the stack is running now."
+    return 0
+}
+
 install_command() {
     _ic_mode="${1:---live}"
     case "$_ic_mode" in
@@ -2200,6 +2318,7 @@ case "$1" in
     autopilot) shift; autopilot_command "$@" ;;
     health) health_command ;;
     dnscrypt) shift; dnscrypt_command "$@" ;;
+    activate) shift; activate_command "$@" ;;
     install) shift; install_command "$@" ;;
     install-run) shift; install_run "$@" ;;
     lang|language) shift; language_command "$@" ;;

@@ -211,6 +211,41 @@ if [ -f "$MODPATH/common.sh" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# v78: KernelSU hot install - the module is live before the installer exits
+#
+# KernelSU (and KernelSU-Next) can apply a module immediately: customize.sh
+# exports MODULE_HOT_INSTALL_REQUEST and MODULE_HOT_RUN_SCRIPT, the manager swaps
+# /data/adb/modules/zapret for the new version right after the installer returns
+# and then runs the script. WebUI, action.sh and module.prop are effective at
+# once; only system/ and the boot scripts wait for the next boot - and this
+# module does not depend on either (the engine is started by a script, not by a
+# mount, and the APK is installed with `pm install`).
+#
+# Magisk and APatch have no hot install. There `zapret activate` does the same
+# thing by hand: it promotes the staged copy and starts it. The message below
+# tells the user exactly that instead of "reboot to continue".
+# ---------------------------------------------------------------------------
+request_hot_install() {
+  case "$(cat "$MODPATH/config/hot-install" 2>/dev/null)" in
+    0) ui_print "- hot install disabled in config (config/hot-install)" ; return 0 ;;
+  esac
+  case "${KSU_HAS_HOT_INSTALL:-}" in
+    true|TRUE|1|yes) ;;
+    *)
+      ui_print "- this manager has no hot install (Magisk/APatch): the module is installed,"
+      ui_print "  run 'su -c \"sh /data/adb/modules/zapret/system/bin/zapret activate\"' to start it now"
+      return 0
+      ;;
+  esac
+  [ -f "$MODPATH/hotinstall.sh" ] || return 0
+  export MODULE_HOT_INSTALL_REQUEST=true
+  export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+  ui_print "- hot install requested: engine and WebUI are live right after this installer (no reboot)"
+  return 0
+}
+request_hot_install
+
+# ---------------------------------------------------------------------------
 # v76: live takeover (no reboot needed after install/update)
 #
 # This script runs from the staging directory (modules_update), which is renamed

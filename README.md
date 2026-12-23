@@ -25,6 +25,15 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
+## What's new in v78
+
+| Area | What it does |
+| --- | --- |
+| **KernelSU hot install** | When the manager supports it (`KSU_HAS_HOT_INSTALL`), the installer asks for a hot install: the module directory is swapped in before the installer exits, `hotinstall.sh` runs once, and the **engine, dnscrypt and the supervisors start right away** — WebUI, `action.sh` and `module.prop` are live in a few seconds. No reboot, no soft reboot. `config/hot-install` = `0` opts out. |
+| **`zapret activate`** | Magisk and APatch have no hot install; they park the module in `modules_update/`. The new command does the boot-time merge *now*: copy the tree into `/data/adb/modules/zapret`, drop the `update` flag, `install --live`, then report the state. `--from DIR` activates any unpacked tree. |
+| **Portable tree** | The CLI and the core scripts resolve the module root from their own location (an exported `MODPATH` still wins), so the module also runs from an unpacked zip or via `activate --from`. `activate` carries `config/`, the user lists and the dnscrypt overlays into the promoted tree first, exactly like the installer does. |
+| **Honest installer output** | The installer no longer says "reboot"; it either reports the hot install or prints the one command to run. |
+
 ## What's new in v77
 
 | Area | What it does |
@@ -106,6 +115,21 @@ networks*):
   management.
 - `config/wifi-keep` — never suspend on these networks; this beats both the
   protocol rules and the suspend list.
+
+### Install / update without a reboot
+
+```sh
+# KernelSU / KernelSU-Next: nothing to do, the manager hot-installs the module.
+# Magisk / APatch (or any manager without hot install):
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret activate'
+# activate --from /sdcard/Download/unpacked   # from an unpacked tree
+```
+
+`activate` copies the staged tree into place (the same merge the boot does),
+removes the `update` flag, starts the new version and prints the resulting
+state. Nothing in the module needs a mounted `system/` at runtime: the engine,
+the DNS proxy and the supervisors are started by scripts, and VpnHotspot is
+installed with `pm install`, so no part of the module is waiting for a boot.
 
 The DNS half has its own switch:
 
