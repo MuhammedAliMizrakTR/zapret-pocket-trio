@@ -89,32 +89,82 @@ import_updated_lists() {
 }
 import_updated_lists
 
-# The release pipeline compiles the Android binaries in CI and keeps them out of
-# Git, so a source-only zip (or a hand-made one) carries no nfqws / nfqws2 /
-# dnscrypt-proxy / curl / APK. Flashing such a zip over an existing install is
-# still a valid upgrade: the binaries of the installed module are the same ones
-# and can be adopted. Without this, every binary-less zip dies with "Missing
-# zapret binary".
-carry_over_binaries() {
-  [ -d "$FINALMODPATH" ] || return 0
-  _cob_try() {
-    _cob_dst="$1"
-    _cob_src="$2"
-    _cob_label="$3"
-    [ -f "$_cob_dst" ] && return 0
-    [ -f "$_cob_src" ] || return 0
-    mkdir -p "$(dirname "$_cob_dst")" 2>/dev/null || true
-    cp -f "$_cob_src" "$_cob_dst" 2>/dev/null || return 0
-    chmod 0755 "$_cob_dst" 2>/dev/null || true
-    ui_print "- $_cob_label adopted from the installed module"
-  }
-  _cob_try "$ZAPRET_DIR/$BINARY" "$FINALMODPATH/zapret/nfqws" "nfqws"
-  _cob_try "$ZAPRET_DIR/$BINARY_NFQWS2" "$FINALMODPATH/zapret/nfqws2" "nfqws2"
-  _cob_try "$DNSCRYPT_DIR/$BINARY2" "$FINALMODPATH/dnscrypt/dnscrypt-proxy" "dnscrypt-proxy"
-  _cob_try "$MODPATH/$BINARY3" "$FINALMODPATH/curl" "curl"
-  _cob_try "$APKMODPATH" "$FINALMODPATH/system/app/VpnHotspot.apk" "VpnHotspot.apk"
+# ---------------------------------------------------------------------------
+# Android binaries
+#
+# They are compiled in CI (zapret/nfqws for four ABIs, zapret/nfqws2,
+# dnscrypt/dnscrypt-proxy, curl, VpnHotspot.apk) and are deliberately kept out of
+# Git, so a source-only zip carries none of them. Before giving up, look for the
+# very same binaries on the device: they only ever come from this project, and a
+# previous install, a half-made one or a folder the user prepared by hand all
+# work. Both the final names (nfqws) and the ABI names (nfqws-aarch64) are
+# accepted, and every module directory is searched, not just this module's.
+# ---------------------------------------------------------------------------
+build_binary_dirs() {
+  BIN_DIRS="$FINALMODPATH $MODUPDATEPATH"
+  for _bd in /data/adb/modules/* /data/adb/modules_update/*; do
+    [ -d "$_bd" ] && BIN_DIRS="$BIN_DIRS $_bd"
+  done
+  BIN_DIRS="$BIN_DIRS /sdcard/zapret-bins /sdcard/Download/zapret-bins /data/local/tmp/zapret-bins"
 }
-carry_over_binaries
+
+# adopt_binary <dest-in-module> <label> <relative-candidate>...
+adopt_binary() {
+  _ab_dst="$1"
+  _ab_label="$2"
+  shift 2
+  [ -s "$_ab_dst" ] && return 0
+  for _ab_dir in $BIN_DIRS; do
+    for _ab_rel in "$@"; do
+      [ -f "$_ab_dir/$_ab_rel" ] || continue
+      case "$_ab_rel" in *.apk) ;; *) [ -s "$_ab_dir/$_ab_rel" ] || continue ;; esac
+      mkdir -p "$(dirname "$_ab_dst")" 2>/dev/null || true
+      cp -f "$_ab_dir/$_ab_rel" "$_ab_dst" 2>/dev/null || continue
+      case "$_ab_dst" in *.apk) chmod 0644 "$_ab_dst" 2>/dev/null ;; *) chmod 0755 "$_ab_dst" 2>/dev/null ;; esac
+      ui_print "- $_ab_label adopted from $_ab_dir/$_ab_rel"
+      return 0
+    done
+  done
+  return 1
+}
+
+adopt_binaries() {
+  build_binary_dirs
+  adopt_binary "$ZAPRET_DIR/$BINARY" nfqws \
+    "zapret/$BINARY" "zapret/nfqws" "$BINARY" nfqws
+  adopt_binary "$ZAPRET_DIR/$BINARY_NFQWS2" nfqws2 \
+    "zapret/$BINARY_NFQWS2" "zapret/nfqws2" "$BINARY_NFQWS2" nfqws2
+  adopt_binary "$DNSCRYPT_DIR/$BINARY2" dnscrypt-proxy \
+    "dnscrypt/$BINARY2" "dnscrypt/dnscrypt-proxy" "$BINARY2" dnscrypt-proxy
+  adopt_binary "$MODPATH/$BINARY3" curl \
+    "$BINARY3" curl
+  adopt_binary "$APKMODPATH" VpnHotspot.apk \
+    "system/app/VpnHotspot.apk" VpnHotspot.apk
+}
+adopt_binaries
+
+# Stop before touching anything else when an engine binary is still missing: a
+# half-installed module (Private DNS off, tether offload on, no engine) is worse
+# than a clean failure, and the message has to say what actually works.
+require_binaries() {
+  _rb_missing=""
+  [ -f "$ZAPRET_DIR/$BINARY" ] || _rb_missing="$_rb_missing $BINARY"
+  [ -f "$DNSCRYPT_DIR/$BINARY2" ] || _rb_missing="$_rb_missing $BINARY2"
+  [ -f "$MODPATH/$BINARY3" ] || _rb_missing="$_rb_missing $BINARY3"
+  [ -z "$_rb_missing" ] && return 0
+
+  ui_print "! Missing binaries:$_rb_missing"
+  ui_print "! This zip is the module CODE only - nfqws/nfqws2/dnscrypt-proxy/curl"
+  ui_print "! are compiled by the project's CI and are not committed to Git."
+  ui_print "! Nothing was changed on the device. Flash again after ONE of these:"
+  ui_print "!  1) put the binaries in /sdcard/zapret-bins/ (zapret/, dnscrypt/, curl-*)"
+  ui_print "!     - copy them from any working install of this module,"
+  ui_print "!  2) flash a binary build of this module first (or over this one),"
+  ui_print "!  3) enable GitHub Actions (Settings > Actions > Allow all actions) and"
+  ui_print "!     use the zapret-pocket.zip that the Build Module workflow publishes."
+  abort "! Missing binaries$_rb_missing"
+}
+require_binaries
 
 if pm list packages | grep -q "$PACKAGENAME"; then
   ui_print "- VpnHotspot is already installed"

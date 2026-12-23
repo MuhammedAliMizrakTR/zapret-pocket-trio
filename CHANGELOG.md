@@ -1,5 +1,27 @@
 # Changelog
 
+## v79 — kurulumu biten hata: binary devralma
+
+**Sorun:** kod-only zip, cihazda hiç kurulu modül yokken `Missing zapret binary`
+ile duruyordu (ekran görüntüsündeki hata). Binary'ler CI'da derleniyor ve repoda
+tutulmuyor; bu yüzden cihazda bulunmaları gerekiyor.
+
+**Çözüm — devralma artık çok daha geniş**
+- Binary'ler artık yalnızca `zapret/nfqws` gibi son isimlerle değil,
+  **ABI isimleriyle** de (`nfqws-aarch64`, `nfqws2-aarch64`,
+  `dnscrypt-proxy-arm64`, `curl-aarch64`) aranıyor.
+- Aranan yerler: kurulu modül dizini, `modules_update`, **bütün modül
+  dizinleri** (`/data/adb/modules/*`, farklı id ile kurulmuş eski sürümler dahil),
+  ve kullanıcının elle hazırlayabileceği klasörler:
+  `/sdcard/zapret-bins`, `/sdcard/Download/zapret-bins`, `/data/local/tmp/zapret-bins`.
+- VpnHotspot APK'sı da aynı şekilde devralınıyor.
+
+**Hata erken ve açıklayıcı**
+- Binary kontrolü artık kurulumun **en başında**: eksikse cihazda hiçbir şey
+  değiştirilmiyor (Private DNS, tether offload, APK kurulumu çalışmıyor).
+- Mesaj üç çalışan yolu tek tek yazıyor: `/sdcard/zapret-bins`'e koy, binary'li
+  bir sürümün üzerine kur, ya da CI'ın ürettiği zip'i kullan.
+
 ## v78 — yeniden başlatmadan etkinleştirme
 
 **KernelSU / KernelSU-Next: hot install**
