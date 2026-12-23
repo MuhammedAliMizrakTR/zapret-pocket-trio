@@ -24,7 +24,17 @@
 #  Usage: guard.sh [run|once|apply|status|stop|detect]
 # ============================================================================
 
-MODPATH="${MODPATH:-/data/adb/modules/zapret}"
+# Resolve the module root from this script's own location when MODPATH is not
+# given, so the file also works from an unpacked tree and not only from the
+# installed path. MODPATH, when set (exported by the CLI), always wins.
+if [ -z "${MODPATH:-}" ]; then
+    _mp_probe="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)"
+    if [ -n "$_mp_probe" ] && [ -f "$_mp_probe/common.sh" ]; then
+        MODPATH="$_mp_probe"
+    else
+        MODPATH="/data/adb/modules/zapret"
+    fi
+fi
 COMMON_FILE="${COMMON_FILE:-$MODPATH/common.sh}"
 # shellcheck disable=SC1090
 . "$COMMON_FILE"

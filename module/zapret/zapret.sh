@@ -1,6 +1,13 @@
 #!/system/bin/sh
 
-MODPATH="/data/adb/modules/zapret"
+if [ -z "${MODPATH:-}" ]; then
+    _mp_probe="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)"
+    if [ -n "$_mp_probe" ] && [ -f "$_mp_probe/common.sh" ]; then
+        MODPATH="$_mp_probe"
+    else
+        MODPATH="/data/adb/modules/zapret"
+    fi
+fi
 . "$MODPATH/common.sh"
 
 NFQWS_BIN="$ZAPRET_DIR/nfqws"

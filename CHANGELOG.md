@@ -1,5 +1,46 @@
 # Changelog
 
+## v78 — yeniden başlatmadan etkinleştirme
+
+**KernelSU / KernelSU-Next: hot install**
+- `customize.sh`, yönetici destekliyorsa (`KSU_HAS_HOT_INSTALL`) hot install
+  istiyor: modül kurulum biter bitmez `/data/adb/modules/zapret` ile değiştiriliyor
+  ve `hotinstall.sh` çalışıyor. WebUI, action.sh ve module.prop **anında** canlı;
+  çekirdek (engine), dnscrypt ve denetçiler arka planda hemen başlıyor.
+- KernelSU bir hot install'da boot script'lerini çalıştırmaz ve eski sürümü
+  durdurmaz — bu yüzden `hotinstall.sh` doğrudan `install --live` çağırıyor:
+  eski runtime durur, bayat pid/durum silinir, yeni sürüm başlar, `config/`
+  ve listeler korunur.
+- `config/hot-install` = `0` ile kapatılabilir.
+
+**Magisk / APatch: `zapret activate`**
+- Bu yöneticilerde resmî bir hot install yok; modül `modules_update/` içinde
+  bekletilir. Yeni `zapret activate [--from DIR]` komutu boot'ta yapılacak
+  birleştirmeyi şimdi yapıyor: ağacı yerine kopyalar, `update` bayrağını siler,
+  `install --live` ile başlatır ve son durumu yazar. Yeniden başlatma ya da soft
+  reboot gerekmez.
+- Kurulum çıktısı artık "reboot et" demiyor; yönetici hot install desteklemiyorsa
+  çalıştırılacak tek komutu yazıyor.
+
+**Taşınabilir ağaç**
+- CLI ve çekirdek script'ler (`core/watchdog.sh`, `core/guard.sh`,
+  `core/autopilot.sh`, `zapret/zapret.sh`, `dnscrypt/dnscrypt.sh`) kök dizini
+  artık kendi konumlarından çözüyor (`MODPATH` verilmişse o kazanıyor) ve CLI
+  bunu çocuk süreçlere `export` ediyor. Böylece modül yalnızca
+  `/data/adb/modules/zapret` altında değil, açılmış bir zip'ten ya da
+  `activate --from` ile de doğru çalışıyor.
+- `activate`, yöneticinin boot'ta yaptığı gibi staged ağaca önce kullanıcı
+  verisini taşıyor (`config/`, kullanıcı listeleri, dnscrypt overlay'leri):
+  strateji, listeler ve denetim ayarları korunuyor.
+
+**Doğrulanan**
+- `hotinstall.sh` ve `request_hot_install` dört senaryoda (KSU destekli, KSU yok,
+  config'ten kapalı, hotinstall.sh yok) beklendiği gibi.
+- `activate` üç yolda: staged ağacı tanıtma, yerinde yeniden başlatma, eksik ağaç
+  reddi. `config/` ve listeler korunuyor, `update` bayrağı siliniyor.
+- `hotinstall.sh` açılmış bir ağaçtan (MODPATH verilmeden) çalıştırıldığında da
+  doğru kökü buluyor; `zapret watchdog state` bunu doğruluyor.
+
 ## v77 — protokol bazlı Wi-Fi, güvenli anahtarlar
 
 **Wi-Fi artık isme değil protokole bakıyor**
