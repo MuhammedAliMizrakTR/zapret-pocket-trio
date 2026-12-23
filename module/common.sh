@@ -363,6 +363,11 @@ ensure_default_config() {
 # line, case-insensitive). Beats the open / OWE / WPA-Enterprise rules and the
 # suspend list below.
 #home-enterprise"
+    # v80: where a binary build can be fetched from when the device has none
+    set_default_file "$CONFIG_DIR/fetch-binaries" "1"
+    set_default_file "$CONFIG_DIR/binary-source" "# URL of a binary build of this module (empty = built-in default).
+# Only the binaries are taken from it, never its scripts or config.
+#https://github.com/sevcator/zapret-pocket/releases/download/74/zapret-pocket.zip"
     set_default_file "$CONFIG_DIR/pause-poll" "5"
     set_default_file "$CONFIG_DIR/recovery-poll" "10"
     set_default_file "$CONFIG_DIR/fast-recover" "1"

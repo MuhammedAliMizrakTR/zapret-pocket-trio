@@ -25,6 +25,14 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
+## What's new in v80
+
+| Area | What it does |
+| --- | --- |
+| **Binaries arrive by themselves** | If the device has no binaries (clean install of a code-only zip), the installer now downloads a **binary build** and takes only the binaries out of it (`nfqws`, `nfqws2`, `dnscrypt-proxy`, `curl`, `VpnHotspot.apk`). Nothing else from that archive is used. `curl` → `wget` → `busybox wget`, then `unzip` → `busybox unzip`, so it works before the module's own tools exist. The archive is unpacked in `$TMPDIR` and deleted afterwards. |
+| **Under your control** | `zapret setup binary-source <url>` / `... default` picks the source (default: the upstream binary release this repo is forked from), `zapret setup fetch-binaries 0` disables downloading entirely. Files: `config/binary-source`, `config/fetch-binaries`. |
+| **Still fail-safe** | A failed download (no network, dead URL, no unzip) changes nothing on the device and prints the same three manual ways as v79. |
+
 ## What's new in v79
 
 | Area | What it does |
@@ -124,6 +132,16 @@ networks*):
   protocol rules and the suspend list.
 
 ### If the flash says "Missing binaries"
+
+Since v80 the installer first tries to download a binary build by itself and take
+the binaries out of it, so this normally only happens without network:
+
+```sh
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup binary-source default'
+su -c 'sh /data/adb/modules/zapret/system/bin/zapret setup fetch-binaries 1'
+```
+
+Manual alternatives (still supported):
 
 The Android binaries are built by CI and are not part of the repository, so a
 zip packed by hand contains the code only. Any of these makes it install:

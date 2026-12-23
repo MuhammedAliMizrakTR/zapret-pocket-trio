@@ -1,5 +1,31 @@
 # Changelog
 
+## v80 — binary'ler kendiliğinden gelsin
+
+**Sorun:** kod-only zip, cihazda hiç kurulu modül yokken kurulamıyordu; binary'ler
+CI'da derleniyor ve repoda tutulmuyor.
+
+**Çözüm: kurulum sırasında otomatik indirme**
+- Cihazda binary bulunamazsa `customize.sh` bir **binary build** indirir ve
+  yalnızca içindeki ikilileri alır (script/config/liste alınmaz):
+  `zapret/nfqws-*`, `zapret/nfqws2-*`, `dnscrypt/dnscrypt-proxy-*`, `curl-*`,
+  `system/app/VpnHotspot.apk`.
+- İndirici sırası: `curl` → `wget` → `busybox wget` (yöneticilerin busybox'ı
+  kurulum anında hazır olduğu için modülün kendi curl'ü gerekmez). Açma:
+  `unzip` → `busybox unzip`.
+- Varsayılan kaynak upstream binary build'i
+  (`sevcator/zapret-pocket` release). Değiştirmek için:
+  `zapret setup binary-source https://...` (`default` ile geri döner),
+  tamamen kapatmak için `zapret setup fetch-binaries 0`.
+- İndirilen zip `$TMPDIR` altında açılır, iş bitince silinir.
+- İndirme başarısız olursa (ağ yok, URL ölü, unzip yok) kurulum eskisi gibi
+  cihazda hiçbir şeyi değiştirmeden durur ve yapılacakları yazar.
+
+**Yeni ayarlar**
+- `config/fetch-binaries` (varsayılan `1`)
+- `config/binary-source` (yorum satırı = yerleşik varsayılan)
+- CLI: `setup fetch-binaries 0|1`, `setup binary-source <url>|default`
+
 ## v79 — kurulumu biten hata: binary devralma
 
 **Sorun:** kod-only zip, cihazda hiç kurulu modül yokken `Missing zapret binary`
