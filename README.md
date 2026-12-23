@@ -25,6 +25,13 @@
   <a href="https://t.me/sevcator/909">💸 Donate</a>
 </div>
 
+## What's new in v79
+
+| Area | What it does |
+| --- | --- |
+| **Binary adoption** | A code-only zip is useless on a device with no previous install, so the installer now looks for the binaries everywhere they can legitimately be: the installed module, `modules_update`, **every** `/data/adb/modules/*` (any module id), and `/sdcard/zapret-bins`, `/sdcard/Download/zapret-bins`, `/data/local/tmp/zapret-bins`. Both the final names (`nfqws`, `dnscrypt-proxy`, `curl`) and the ABI names (`nfqws-aarch64`, `nfqws2-aarch64`, `dnscrypt-proxy-arm64`, `curl-aarch64`) are accepted, and the VpnHotspot APK is adopted the same way. |
+| **Early, honest failure** | The binary check runs before anything else, so a failed flash leaves the device untouched (no Private DNS change, no tether flag, no half-installed module) and the message lists the three ways that actually work. |
+
 ## What's new in v78
 
 | Area | What it does |
@@ -115,6 +122,22 @@ networks*):
   management.
 - `config/wifi-keep` — never suspend on these networks; this beats both the
   protocol rules and the suspend list.
+
+### If the flash says "Missing binaries"
+
+The Android binaries are built by CI and are not part of the repository, so a
+zip packed by hand contains the code only. Any of these makes it install:
+
+```sh
+# 1) copy the binaries from a working install (or a PC/Termux download)
+su -c 'mkdir -p /sdcard/zapret-bins && cp -a /data/adb/modules/zapret/zapret /data/adb/modules/zapret/dnscrypt /data/adb/modules/zapret/curl* /sdcard/zapret-bins/'
+# 2) or flash a binary build first, then this zip over it (binaries are adopted)
+# 3) or enable Actions in the repository and use the zip the workflow publishes
+```
+
+The same binaries are accepted under their ABI names (`nfqws-aarch64`,
+`dnscrypt-proxy-arm64`, `curl-aarch64`), and every module directory on the
+device is searched, not just this one.
 
 ### Install / update without a reboot
 
